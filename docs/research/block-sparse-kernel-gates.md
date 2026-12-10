@@ -12,7 +12,7 @@ until all four pass.
 | 1. Hardware and shapes | Partial: M1 Max and M2 Pro pass at head dim 64 and 128, float16 and bfloat16. No chip with GPU neural accelerators (M5 family) is available. |
 | 2. Second consumer | Passed: ERNIE-Image at 2048², full 20-step render, 1.34× end to end against dense. The image is clean but not the dense image (PSNR 23.7 dB); the text-token block must stay routed (see below). |
 | 3. MLX coupling | Passed: the kernel is staged in mlx-arsenal (private, not dispatched); CI builds it against the newest allowed `mlx` on every run and against MLX main every week. |
-| 4. Licence | Closed: the routing follows the Sol-Attn paper, not the unlicensed `sol-engine` code. |
+| 4. Licence | Closed: the routing follows the Sol-Attn paper, not the `sol-engine` code (its licence status is in the 2026-12-10 update). |
 
 ## Gate 1: hardware and shapes
 
@@ -184,3 +184,30 @@ gate is closed on that basis (decision of 2026-11-02).
 self-contained Metal source, no MLX headers). It would remove the
 private-header coupling, but it has the same licence gap, so it is noted
 here and not used.
+
+## Update (2026-12-10)
+
+No gate changes status. Three statements above are dated.
+
+**Gate 3, inlined headers.** MLX 0.32.5 changed one of the ten headers:
+`steel/utils/integral_constant.h` (ml-explore/mlx#4833 removes
+`metal::remove_addrspace_t` from the `integral_const_binop` macro). The
+other nine are byte-identical to 0.32.4. The kernel builds against the
+new header and `tests/test_attention_sol_kernel.py` passes on 0.32.5, so
+"none of the ten headers changed" holds only up to `55626cb`.
+
+**Gate 4, the `sol-engine` licence.** The branch README has a "License"
+section: "Code in this repository is released under the Apache-2.0
+license". The sentence is already there at commit `9a211d2` (2026-09-28),
+so it predates the decision of 2026-11-02, which weighed only the missing
+LICENSE file and SPDX headers. Both of those are still missing.
+Lakonik/LakonLab v0.3.0 redistributes the Sol-Attn code as Apache-2.0 on
+the strength of that statement. The gate stays closed on the paper, as
+decided; whether the README sentence is enough to read the `sol-engine`
+routing and MPS code as an Apache-2.0 reference has not been decided.
+
+**`metal_kernel` under safe math.** ml-explore/mlx#4603, which ADR-0002
+cites for cross-chip differences, is still open and wider than first
+reported: a comment of 2026-12-02 reproduces it without MLX on macOS
+26.6.2 (M3 Ultra and M4 Pro) and on macOS 27.2.1 (M3 Ultra), under safe
+math only.

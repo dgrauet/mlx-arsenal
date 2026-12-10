@@ -31,8 +31,8 @@ Sol-Attn (arXiv 2607.24027) routes from block centroids alone:
 :func:`centroid_threshold_block_mask` keeps the key blocks whose centroid
 score clears a per-row ``mean + τ·std`` threshold, plus a diagonal band.
 
-Triage (arXiv 2610.35706) ranks blocks by the error of skipping them rather
-than by mass: :func:`skip_error_block_scores` predicts, from block moments,
+TriTile (arXiv 2610.35706, titled Triage in its v1) ranks blocks by the error
+of skipping them rather than by mass: :func:`skip_error_block_scores` predicts, from block moments,
 how much replacing a key block by its centroid changes the output.
 """
 
@@ -570,12 +570,12 @@ def skip_error_block_scores(
     head_energy: mx.array | None = None,
     scale: float | None = None,
 ) -> mx.array:
-    """Triage's predicted error of replacing each key block by its centroid.
+    """TriTile's predicted error of replacing each key block by its centroid.
 
     :func:`~mlx_arsenal.attention.block_sparse_attention` with
     ``compensate=True`` replaces a skipped key block by its mean key (with a
     ``log L`` logit bias) and its mean value. Mass scores rank blocks by how
-    much attention they carry; Triage (arXiv 2610.35706) ranks them by how
+    much attention they carry; TriTile (arXiv 2610.35706) ranks them by how
     much that replacement would change the output. Per query block ``I`` and
     key block ``β``, with ``s`` the logit scale::
 
@@ -593,7 +593,7 @@ def skip_error_block_scores(
     heads.
 
     Higher is worse to skip. Keep a fixed budget with
-    :func:`top_k_block_mask`, or apply Triage's single price ``π`` across
+    :func:`top_k_block_mask`, or apply TriTile's single price ``π`` across
     heads and lengths, which keeps a block when ``Ck·E ≥ π``
     (``Ck = ceil(Nk / block_size)``)::
 
