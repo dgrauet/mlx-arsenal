@@ -102,6 +102,15 @@ def sliding_window_mask(
     Each position can attend to at most `window_size` previous positions
     (including itself).
 
+    On MLX >= 0.32.5, ``mx.fast.scaled_dot_product_attention(q, k, v,
+    scale=scale, window_size=window_size, mask="causal")`` applies the same
+    window without materialising the ``(seq_len, offset + seq_len)`` mask;
+    its causal mask aligns the last query with the last key, which matches
+    ``offset = k.shape[2] - q.shape[2]`` here. Without ``mask="causal"`` the
+    native window is two-sided and does not match this mask. Use this
+    function when the mask has to be combined with another additive mask,
+    or on an older MLX.
+
     Args:
         seq_len: Sequence length.
         window_size: Size of the attention window.
