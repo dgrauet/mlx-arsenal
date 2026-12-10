@@ -156,6 +156,11 @@ head dim 128 the kernel matches dense SDPA bit for bit (same steel loop);
 the worst errors otherwise are 2.4e-4 (float16), 2.0e-3 (bfloat16) and
 1.0e-7 (float32).
 
+Since 2026-12-10 the test's references run in float32 on the CPU stream,
+because GPU fp32 attention was reported about 1e-3 off on M5 (ltx-2-mlx).
+Against that reference the worst errors on M2 Pro, MLX 0.32.5, are 1.2e-4
+(float16), 9.6e-4 (bfloat16) and 6.0e-7 (float32).
+
 **Dense backend bug found on the way.** On MLX ≤ 0.32.4, `mx.concatenate`
 returns wrong values past 2^31 output elements (fixed upstream in
 ml-explore/mlx#4758, unreleased). The dense backend concatenated a

@@ -144,6 +144,61 @@ class TestFlowMatchEulerDiscreteScheduler:
         assert sched.sigmas.shape == (4,)
         assert sched.sigmas[-1].item() == pytest.approx(0.0)
 
+    @pytest.mark.parametrize(
+        "sigmas",
+        [
+            [0.0, 0.25, 0.5, 0.75],  # ascending: the appended 0.0 would step backwards
+            [0.9, 0.5, 0.6, 0.1],  # not monotonic
+            [0.9, 0.5, 0.5, 0.1],  # repeated interior value: a zero-length step
+        ],
+    )
+    def test_custom_sigmas_not_heading_to_terminal_raise(self, sigmas):
+        sched = FlowMatchEulerDiscreteScheduler()
+        with pytest.raises(ValueError, match="terminal"):
+            sched.set_timesteps(num_inference_steps=len(sigmas), sigmas=sigmas)
+
+    def test_rejected_sigmas_leave_previous_schedule_intact(self):
+        sched = FlowMatchEulerDiscreteScheduler()
+        sched.set_timesteps(num_inference_steps=3, sigmas=[0.9, 0.5, 0.1])
+        assert sched.sigmas is not None
+        before = sched.sigmas.tolist()
+        with pytest.raises(ValueError):
+            sched.set_timesteps(num_inference_steps=3, sigmas=[0.1, 0.5, 0.9])
+        assert sched.sigmas.tolist() == before
+        assert sched.num_inference_steps == 3
+
+    def test_custom_sigmas_may_end_on_terminal(self):
+        # get_sampling_sigmas() already includes the terminal 0.0.
+        sched = FlowMatchEulerDiscreteScheduler()
+        sched.set_timesteps(num_inference_steps=4, sigmas=get_sampling_sigmas(num_steps=4))
+        assert sched.sigmas is not None
+        assert sched.sigmas[-2:].tolist() == [0.0, 0.0]
+
+    def test_terminal_one_runs_ascending_schedule(self):
+        # Reversed convention (sigma 0 = noise, 1 = data, velocity = x1 - x0).
+        sched = FlowMatchEulerDiscreteScheduler()
+        sched.set_timesteps(num_inference_steps=4, sigmas=[0.0, 0.25, 0.5, 0.75], terminal=1.0)
+        assert sched.sigmas is not None
+        assert sched.sigmas.tolist() == pytest.approx([0.0, 0.25, 0.5, 0.75, 1.0])
+        x0 = mx.full((1, 4), -2.0)
+        x1 = mx.full((1, 4), 3.0)
+        sample = x0
+        assert sched.timesteps is not None
+        for t in sched.timesteps:
+            sample = sched.step(x1 - x0, t, sample)
+        assert mx.allclose(sample, x1, atol=1e-5).item()
+
+    def test_terminal_one_rejects_descending_sigmas(self):
+        sched = FlowMatchEulerDiscreteScheduler()
+        with pytest.raises(ValueError, match="terminal"):
+            sched.set_timesteps(num_inference_steps=3, sigmas=[0.9, 0.5, 0.1], terminal=1.0)
+
+    def test_terminal_one_with_default_schedule_raises(self):
+        # The generated schedule descends, so it cannot reach terminal=1.0.
+        sched = FlowMatchEulerDiscreteScheduler()
+        with pytest.raises(ValueError, match="terminal"):
+            sched.set_timesteps(num_inference_steps=4, terminal=1.0)
+
 
 class TestEulerStep:
     def test_sigma_zero_returns_x0(self):
