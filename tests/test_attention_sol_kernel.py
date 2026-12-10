@@ -7,6 +7,7 @@ that changes the private steel headers fails here. The scheduled
 """
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -18,7 +19,8 @@ from mlx_arsenal.attention import block_sparse_attention
 
 pytestmark = pytest.mark.skipif(not mx.metal.is_available(), reason="needs a Metal GPU")
 
-#: Max abs error against the reference, per dtype. Worst measured on M2 Pro: 2.4e-4, 2.0e-3, 1.0e-7.
+#: Max abs error against the fp32 CPU reference, per dtype. Worst measured in TestParity on
+#: M2 Pro (MLX 0.32.5): 1.2e-4, 9.6e-4, 6.0e-7.
 ATOL = {mx.float16: 1e-3, mx.bfloat16: 8e-3, mx.float32: 1e-5}
 
 #: The headers the kernel inlines from MLX 0.32.4 (and MLX main at c69303b). A change means:
@@ -56,6 +58,19 @@ def _random_mask(B: int, H: int, nb: int, density: float, seed: int) -> mx.array
     return mx.where(keep, 0.0, -mx.inf)
 
 
+def _cpu_fp32(fn: Callable[..., mx.array], q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+    """``fn(q, k, v)`` in float32 on the CPU stream: the reference for every parity check.
+
+    GPU fp32 attention is not an exact reference on every chip: ltx-2-mlx
+    measured it about 1e-3 off on M5 while its kernel stayed within 4e-7 of
+    the CPU result.
+    """
+    with mx.stream(mx.cpu):
+        out = fn(*(x.astype(mx.float32) for x in (q, k, v)))
+        mx.eval(out)
+    return out
+
+
 def _max_err(out: mx.array, ref: mx.array) -> float:
     return cast(float, mx.max(mx.abs(out.astype(mx.float32) - ref.astype(mx.float32))).item())
 
@@ -85,7 +100,9 @@ class TestIncludeDir:
         q, k, v = _qkv(1, 200, 2, 64, mx.float16)
         nb = 4
         out = sk.block_sparse_kernel(q, k, v, block_mask=mx.zeros((1, 1, nb, nb)), scale=0.125)
-        ref = mx.fast.scaled_dot_product_attention(q, k, v, scale=0.125)
+        ref = _cpu_fp32(
+            lambda q, k, v: mx.fast.scaled_dot_product_attention(q, k, v, scale=0.125), q, k, v
+        )
         assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[mx.float16]
 
 
@@ -98,7 +115,9 @@ class TestParity:
         q, k, v = _qkv(1, N, 2, D, dtype)
         nb = -(-N // 64)
         out = sk.block_sparse_kernel(q, k, v, block_mask=mx.zeros((1, 1, nb, nb)), scale=D**-0.5)
-        ref = mx.fast.scaled_dot_product_attention(q, k, v, scale=D**-0.5)
+        ref = _cpu_fp32(
+            lambda q, k, v: mx.fast.scaled_dot_product_attention(q, k, v, scale=D**-0.5), q, k, v
+        )
         assert out.shape == (1, N, 2, D)
         assert out.dtype == dtype
         assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[dtype]
@@ -109,7 +128,12 @@ class TestParity:
         q, k, v = _qkv(2, N, 3, D, dtype, seed=1)
         mask = _random_mask(2, 3, 20, 0.3, seed=2)
         out = sk.block_sparse_kernel(q, k, v, block_mask=mask, scale=D**-0.5)
-        ref = block_sparse_attention(q, k, v, block_mask=mask, scale=D**-0.5)
+        ref = _cpu_fp32(
+            lambda q, k, v: block_sparse_attention(q, k, v, block_mask=mask, scale=D**-0.5),
+            q,
+            k,
+            v,
+        )
         assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[dtype]
 
 
@@ -120,7 +144,9 @@ def test_broadcast_mask_matches_full_mask():
     out = sk.block_sparse_kernel(q, k, v, block_mask=shared, scale=0.125)
     full_mask = mx.broadcast_to(shared, (2, 4, nb, nb))
     full = sk.block_sparse_kernel(q, k, v, block_mask=full_mask, scale=0.125)
-    ref = block_sparse_attention(q, k, v, block_mask=shared, scale=0.125)
+    ref = _cpu_fp32(
+        lambda q, k, v: block_sparse_attention(q, k, v, block_mask=shared, scale=0.125), q, k, v
+    )
     assert mx.array_equal(out, full).item()
     assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[mx.float16]
 
