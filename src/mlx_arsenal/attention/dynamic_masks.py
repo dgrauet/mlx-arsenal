@@ -434,7 +434,9 @@ def relative_block_mask(log_scores: mx.array, alpha: float) -> mx.array:
     Scores must be in the log domain (RBS, or logit-like estimates such as
     :func:`minmax_block_scores`); take ``mx.log`` of mass estimates such as
     :func:`antidiagonal_block_scores` first. A row whose scores are all equal
-    (including all ``-inf``) keeps every block; a NaN row keeps none.
+    (including all ``-inf``) keeps every block; a NaN row keeps none, which
+    :func:`~mlx_arsenal.attention.block_sparse_attention` answers with zeros
+    when it does not compensate.
 
     Args:
         log_scores: ``(B, H, Cq, Ck)`` log block scores.

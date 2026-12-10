@@ -66,7 +66,8 @@ def block_sparse_attention(
     :func:`~mlx_arsenal.attention.centroid_compensated_attention` with
     ``labels = mx.arange(S) // block_size``. With ``compensate=False``, skipped
     blocks are dropped; a query block that keeps no key block then has an
-    empty softmax and an unspecified output.
+    empty softmax and its output rows are ``0``, on every MLX version (as
+    ``mx.fast.scaled_dot_product_attention`` itself does from MLX 0.33).
 
     The call never reads an array on the host: only shapes and dtypes are
     checked, so it stays lazy and works inside :func:`mx.compile`. The mask
@@ -143,9 +144,10 @@ def block_sparse_attention(
         c1 = min(c0 + blocks, Cq)
         r0, r1 = c0 * block_size, min(c1 * block_size, Sq)
         tok = mx.repeat(mx.repeat(keep[..., c0:c1, :], block_size, axis=-2), block_size, axis=-1)
-        outs.append(
-            mx.fast.scaled_dot_product_attention(
-                q[:, :, r0:r1], k, v, scale=s, mask=tok[..., : r1 - r0, :Sk]
-            )
+        out = mx.fast.scaled_dot_product_attention(
+            q[:, :, r0:r1], k, v, scale=s, mask=tok[..., : r1 - r0, :Sk]
         )
+        # MLX <= 0.32.5 answers mean(V) or 0 for an empty row, by SDPA path.
+        some = mx.repeat(keep[..., c0:c1, :].any(axis=-1), block_size, axis=-1)
+        outs.append(mx.where(some[..., : r1 - r0, None], out, mx.zeros_like(out)))
     return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
