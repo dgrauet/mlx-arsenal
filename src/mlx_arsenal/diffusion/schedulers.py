@@ -107,6 +107,10 @@ class FlowMatchEulerDiscreteScheduler:
     ``sigma_next``. ``step`` therefore moves the sample toward the clean
     manifold when given the flow-matching velocity ``noise - x0``.
 
+    Models trained with the reversed convention (sigma 0 is noise, 1 is
+    data, velocity ``x1 - x0``) pass ascending sigmas together with
+    ``terminal=1.0`` to ``set_timesteps``.
+
     Args:
         num_train_timesteps: Number of training timesteps.
         shift: Shift factor applied to the sigma schedule.
@@ -121,14 +125,28 @@ class FlowMatchEulerDiscreteScheduler:
         self._step_index: int | None = None
 
     def set_timesteps(
-        self, num_inference_steps: int, sigmas: np.ndarray | list[float] | None = None
+        self,
+        num_inference_steps: int,
+        sigmas: np.ndarray | list[float] | None = None,
+        *,
+        terminal: float = 0.0,
     ) -> None:
         """Configure the scheduler for ``num_inference_steps`` denoising steps.
 
         Args:
             num_inference_steps: Number of denoising steps.
-            sigmas: Optional custom sigmas (descending, ``[0,1]``). If
-                omitted, a linspace schedule is generated.
+            sigmas: Optional custom sigmas in ``[0, 1]``, moving strictly
+                toward ``terminal`` (descending for the default ``0.0``).
+                The last one may equal ``terminal``. If omitted, a
+                descending linspace schedule is generated.
+            terminal: Sigma appended after the schedule as the last step's
+                ``sigma_next``. It is not shifted. Use ``1.0`` with
+                ascending sigmas for the reversed convention.
+
+        Raises:
+            ValueError: If the shifted sigmas do not move strictly toward
+                ``terminal``. A schedule heading the other way would make
+                the last step jump back across the whole trajectory.
         """
         if sigmas is None:
             timesteps = np.linspace(
@@ -139,12 +157,20 @@ class FlowMatchEulerDiscreteScheduler:
             sigmas = np.asarray(sigmas, dtype=np.float32)
 
         sigmas = self.shift * sigmas / (1.0 + (self.shift - 1.0) * sigmas)
+        grid = np.concatenate([sigmas, np.full(1, terminal, dtype=np.float32)])
+        toward = np.diff(grid) * np.sign(terminal - grid[0])
+        if not ((toward[:-1] > 0).all() and toward[-1] >= 0):
+            direction = "descending" if terminal < grid[0] else "ascending"
+            raise ValueError(
+                f"sigmas must be strictly {direction} toward terminal={terminal}, "
+                f"got {grid[:-1].tolist()} after shift={self.shift}. Pass the "
+                f"terminal sigma the schedule ends on (e.g. terminal=1.0 for "
+                f"ascending sigmas)."
+            )
         timesteps = sigmas * self.num_train_timesteps
 
         self.timesteps = array_from_any(timesteps, dtype=mx.float32)
-        self.sigmas = array_from_any(
-            np.concatenate([sigmas, np.zeros(1, dtype=np.float32)]), dtype=mx.float32
-        )
+        self.sigmas = array_from_any(grid, dtype=mx.float32)
         self.num_inference_steps = num_inference_steps
         self._step_index = None
 
