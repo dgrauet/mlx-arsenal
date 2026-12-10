@@ -108,6 +108,47 @@ class TestBlockSparseAttention:
                     ref[b, h, i] = (p / p.sum()) @ vn[b, h, cols]
         assert np.allclose(np.array(out), ref, atol=1e-5)
 
+    @pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
+    @pytest.mark.parametrize("D", [4, 64, 128])
+    def test_without_compensation_empty_rows_are_zero(self, D, dtype):
+        # A query block that keeps no key block has an empty softmax. MLX up
+        # to 0.32.5 answers NaN, mean(V) or 0 depending on the mask kind and
+        # the SDPA path; the contract here is 0, as on MLX >= 0.33.
+        B, H, Sq, Sk, bs = 1, 2, 40, 24, 8
+        q, k, v = (x.astype(dtype) for x in _qkv(B, H, Sq, Sk, D, seed=31))
+        m = np.zeros((1, H, 5, 3), dtype=np.float32)
+        m[0, 0, 1, :] = NEG_INF  # head 0: query block 1 keeps nothing
+        m[0, 1, 4, :] = NEG_INF  # head 1: query block 4 keeps nothing
+        m[0, 1, 0, 1:] = NEG_INF  # a partly masked row stays a normal softmax
+        out = block_sparse_attention(
+            q, k, v, block_mask=array_from_any(m), block_size=bs, compensate=False
+        )
+        o = np.array(out.astype(mx.float32))
+        assert out.dtype == dtype
+        assert np.isfinite(o).all()
+        assert (o[0, 0, 8:16] == 0).all()
+        assert (o[0, 1, 32:40] == 0).all()
+        dense = mx.fast.scaled_dot_product_attention(q, k, v, scale=D**-0.5)
+        assert np.allclose(o[0, 0, :8], np.array(dense.astype(mx.float32))[0, 0, :8], atol=1e-2)
+        first = mx.fast.scaled_dot_product_attention(
+            q[:, 1:, :8], k[:, 1:, :8], v[:, 1:, :8], scale=D**-0.5
+        )
+        assert np.allclose(o[0, 1, :8], np.array(first.astype(mx.float32))[0, 0], atol=1e-2)
+
+    def test_empty_rows_are_zero_across_row_chunks(self, monkeypatch):
+        monkeypatch.setattr(compensation, "_MASK_ELEMENTS", 16 * 24)
+        q, k, v = _qkv(1, 1, 40, 24, 4, seed=32)
+        m = np.zeros((1, 1, 5, 3), dtype=np.float32)
+        m[0, 0, 3, :] = NEG_INF
+        out = np.array(
+            block_sparse_attention(
+                q, k, v, block_mask=array_from_any(m), block_size=8, compensate=False
+            )
+        )
+        assert np.isfinite(out).all()
+        assert (out[0, 0, 24:32] == 0).all()
+        assert (out[0, 0, :24] != 0).any() and (out[0, 0, 32:] != 0).any()
+
     def test_value_dim_may_differ(self):
         q, k, _ = _qkv(1, 2, 30, 30, 8, seed=18)
         v = _qkv(1, 2, 30, 30, 16, seed=19)[2]

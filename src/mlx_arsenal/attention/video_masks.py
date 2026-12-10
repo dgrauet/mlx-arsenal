@@ -10,6 +10,12 @@ Each function returns a mask of shape `(1, 1, S, S)` with float values:
 blocked. The shape broadcasts over batch and head axes expected by
 `mx.fast.scaled_dot_product_attention`.
 
+No mask built here has an empty row. Adding two of them intersects their
+patterns and can leave a query with no allowed key; with such an additive
+all-`-inf` row, MLX up to 0.32.5 returns NaN for that query. Intersect
+only patterns that all keep the diagonal, or combine with `mx.maximum`
+(a union).
+
 For typical LTX latents (`T=8, H=32, W=32 → S=8192`) the mask is
 `S² ≈ 67M` entries. Use `dtype=mx.float16` to halve memory.
 """
