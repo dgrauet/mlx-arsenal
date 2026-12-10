@@ -50,7 +50,8 @@ The ltx-2-mlx kernel has known fragilities:
   dense SDPA uses the neural accelerators, the sparse kernel may lose to
   dense attention.
 - `mx.fast.metal_kernel` output is not guaranteed identical across chips
-  and compilers (mlx#4603, macOS 27).
+  and compilers (mlx#4603: wrong rows under safe math, reported on macOS
+  26.6 and 27, on M3 Ultra and M4 Pro).
 
 The math the kernel computes is already in this library.
 `centroid_compensated_attention`, with contiguous token blocks as

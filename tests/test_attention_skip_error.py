@@ -1,4 +1,4 @@
-"""Tests for skip_error_block_scores (Triage's router score)."""
+"""Tests for skip_error_block_scores (TriTile's router score)."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ def _softmax(x: np.ndarray) -> np.ndarray:
     return e / e.sum()
 
 
-def triage_reference(q, k, v, block_size, energy=None, scale=None):
-    """Float64 transcription of Triage's appendix (one cluster per key block)."""
+def tritile_reference(q, k, v, block_size, energy=None, scale=None):
+    """Float64 transcription of TriTile's appendix (one cluster per key block)."""
     B, H, Nq, D = q.shape
     Nk = k.shape[2]
     s = 1.0 / math.sqrt(D) if scale is None else scale
@@ -93,20 +93,20 @@ class TestReferenceParity:
         q, k, v = _qkv(seed, *shape)
         bs = 16
         np.testing.assert_allclose(
-            _run(q, k, v, block_size=bs), triage_reference(q, k, v, bs), rtol=2e-4, atol=1e-7
+            _run(q, k, v, block_size=bs), tritile_reference(q, k, v, bs), rtol=2e-4, atol=1e-7
         )
 
     def test_partial_last_blocks(self):
         q, k, v = _qkv(3, 1, 2, 70, 53, 8, 4)
         np.testing.assert_allclose(
-            _run(q, k, v, block_size=16), triage_reference(q, k, v, 16), rtol=2e-4, atol=1e-7
+            _run(q, k, v, block_size=16), tritile_reference(q, k, v, 16), rtol=2e-4, atol=1e-7
         )
 
     def test_custom_scale(self):
         q, k, v = _qkv(4)
         np.testing.assert_allclose(
             _run(q, k, v, block_size=16, scale=0.1),
-            triage_reference(q, k, v, 16, scale=0.1),
+            tritile_reference(q, k, v, 16, scale=0.1),
             rtol=2e-4,
             atol=1e-7,
         )
@@ -117,7 +117,7 @@ class TestReferenceParity:
         energy = np.random.default_rng(6).uniform(0.5, 4.0, energy_shape)
         got = _run(q, k, v, block_size=16, head_energy=mx.array(energy, dtype=mx.float32))
         np.testing.assert_allclose(
-            got, triage_reference(q, k, v, 16, energy=energy), rtol=2e-4, atol=1e-7
+            got, tritile_reference(q, k, v, 16, energy=energy), rtol=2e-4, atol=1e-7
         )
 
 

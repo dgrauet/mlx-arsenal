@@ -24,10 +24,13 @@ practical pitfalls are:
    are concatenated along the feature axis. See
    :func:`rope_frequencies_nd`.
 
-3. **mx.fast.rope.** MLX ships ``mx.fast.rope`` for the standard 1-D
-   case but does NOT cover N-axis composition or arbitrary frequency
-   schedules (Megatron non-interleaved, log-spaced SPLIT). This module
-   fills that gap with portable, slow-but-correct primitives.
+3. **mx.fast.rope.** MLX ships ``mx.fast.rope`` for the 1-D case. It
+   takes any 1-D frequency schedule through ``freqs`` (and, from MLX
+   0.32.5, so does ``nn.RoPE``, which also has
+   ``partial_rotary_factor``), but only the interleaved or half-rotated
+   layouts and one position axis. It does NOT cover N-axis composition.
+   This module fills that gap with portable, slow-but-correct
+   primitives.
 
 Model-specific variants (ERNIE-Image Megatron, LTX SPLIT log-spaced)
 should stay in their ports — arsenal only covers the "standard"

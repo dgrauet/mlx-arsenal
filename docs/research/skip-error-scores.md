@@ -1,13 +1,14 @@
-# Skip-error block scores (Triage)
+# Skip-error block scores (TriTile)
 
-Research notes on Triage's router score and the part `mlx-arsenal` exposes.
+Research notes on TriTile's router score and the part `mlx-arsenal` exposes.
 This page documents a pattern; it does not open an ADR. It complements the
 [sparse-block compensation](sparse-block-compensation.md) and
 [RBS](radius-bounded-scores.md) notes.
 
 ## The idea
 
-*Triage* (arXiv 2610.35706, October 2026, no public code) routes each
+*TriTile* (arXiv 2610.35706, October 2026, titled *Triage* until its v2 of
+2026-11-03; no public code) routes each
 128 × 128 attention tile to one of three tiers: skip, NVFP4 ("skim"), or
 NVFP4 with a residual pass ("refine"). A skipped tile is represented by the
 mean key (with a `log n` logit bias) and mean value of each of its two
@@ -75,7 +76,7 @@ Every ranking keeps the same number of key blocks in each row
 (`top_k_block_mask`). The two oracles use the dense attention: exact block
 mass, and the exact error of skipping each block alone.
 
-| Order | kept | Triage `E` | `m̃` alone | XAttention (stride 8) | centroid | oracle mass | oracle skip error |
+| Order | kept | TriTile `E` | `m̃` alone | XAttention (stride 8) | centroid | oracle mass | oracle skip error |
 |---|---|---|---|---|---|---|---|
 | raster | 10 % | .218 | .242 | .221 | .303 | .203 | .199 |
 | raster | 20 % | .142 | .156 | .147 | .204 | .130 | .124 |
@@ -87,7 +88,7 @@ mass, and the exact error of skipping each block alone.
 The `J + R` factor lowers the error in every one of the 90 (call,
 order, budget) cases; the geometric mean drops by 4–11 %, the same
 direction as the paper's 18 %.
-Triage beats the centroid score everywhere and XAttention in 53–87 % of
+TriTile beats the centroid score everywhere and XAttention in 53–87 % of
 calls in raster order and 73–100 % in tiled order. The gain holds at early,
 middle and late steps. Exact mass still does better than any estimate, by
 7–11 % in raster order and 19–32 % in tiled order.
@@ -112,12 +113,12 @@ routing quality, not speed.
 - **One cluster per block.** The paper pairs two 64-key clusters into a
   128-key tile and averages their moments. Here a block is one cluster, so
   the weights `ω_β` disappear and `J`, `R` are the cluster's own values.
-- **No clustering tree.** Triage groups tokens with a PDDP tree (principal
+- **No clustering tree.** TriTile groups tokens with a PDDP tree (principal
   direction splits, rebuilt every five steps). Its ablation shows the tree
   matters (error floor 9.6 % → 12.9 % on Wan 2.2 without it). The caller
   can permute tokens first, as for any block mask; the 8 × 8 tile order
   above is the cheap version.
-- **Two tiers.** With only "exact" and "skip", Triage's `α = 0.22` and
+- **Two tiers.** With only "exact" and "skip", TriTile's `α = 0.22` and
   `c_rf = 3` drop out and the rule is `N_t·E ≥ π`. Its prices
   (`π = 0.15`, `0.3`) are for the three-tier NVFP4 kernel and do not
   transfer.
@@ -138,6 +139,6 @@ routing quality, not speed.
 
 ## References
 
-- Triage: <https://arxiv.org/abs/2610.35706>
+- TriTile: <https://arxiv.org/abs/2610.35706>
 - OpenAttention ErrorGate (same idea for LLMs): <https://arxiv.org/abs/2610.30951>
 - SVG-EAR (centroid compensation): <https://arxiv.org/abs/2603.08982>
