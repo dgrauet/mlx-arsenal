@@ -30,7 +30,12 @@ from .masked_decode import (
     topk_transfer,
     transfer_schedule,
 )
-from .samplers import classifier_free_guidance, euler_step
+from .samplers import (
+    classifier_free_guidance,
+    euler_step,
+    hindsight_correct,
+    hindsight_node_weight,
+)
 from .schedulers import (
     FlowMatchEulerDiscreteScheduler,
     dynamic_shift_schedule,
@@ -81,6 +86,8 @@ __all__ = [
     "geometric_threshold",
     "get_sampling_sigmas",
     "get_timestep_embedding",
+    "hindsight_correct",
+    "hindsight_node_weight",
     "linear_temperature",
     "normalized_attention_guidance",
     "pooled_qk",
