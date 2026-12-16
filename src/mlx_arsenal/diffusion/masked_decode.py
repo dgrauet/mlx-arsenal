@@ -324,6 +324,93 @@ def entropy_bound_transfer(entropy: mx.array, candidates: mx.array, bound: float
     return _sorted_prefix(entropy, candidates, admissible, descending=False)
 
 
+def _position_prefix(candidates: mx.array, admissible: mx.array) -> mx.array:
+    """Select candidates, in position order, up to the first non-admissible one.
+
+    Non-candidates neither break nor extend the prefix. The leftmost
+    candidate of each row is always selected; when it is not admissible it
+    is the only one.
+    """
+    first = mx.cumsum(candidates.astype(mx.int32), axis=-1) == 1
+    passed = mx.logical_or(mx.logical_not(candidates), admissible)
+    run = mx.cumprod(passed.astype(mx.int32), axis=-1) > 0
+    return mx.logical_and(candidates, mx.logical_or(run, first))
+
+
+def frontier_transfer(
+    confidence: mx.array,
+    candidates: mx.array,
+    threshold: float,
+    *,
+    strict: bool = False,
+) -> mx.array:
+    """Commit the confident run that starts at the leftmost candidate.
+
+    Candidates are visited in position order from the leftmost one (the
+    frontier) and committed while their confidence reaches `threshold`; the
+    first one that does not ends the run, and nothing ahead of it commits.
+    When the leftmost candidate itself is below the threshold it is the only
+    commit, so decoding always progresses.
+
+    Compared with :func:`threshold_transfer`, this never commits a token
+    ahead of text that is still masked, and its fallback is the frontier
+    rather than the most confident position anywhere. Both differences
+    matter when the window is wider than the block the model was trained
+    with. It is the frontier-only rule with the frontier fallback of "Fast
+    at the Frontier, Wrong at the Fallback" (Makarov et al., arXiv
+    2611.20693).
+
+    Args:
+        confidence: `(B, L)` score, e.g. :attr:`TokenStats.prob`.
+        candidates: `(B, L)` bool, positions that may be committed (masked,
+            and inside the current window).
+        threshold: Minimum confidence, in `[0, 1]`.
+        strict: Use `>` instead of `>=`.
+
+    Returns:
+        `(B, L)` bool, a subset of `candidates` with one or more commits per
+        non-empty row.
+    """
+    _check_rule_inputs(confidence, candidates, "confidence")
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError(f"threshold must be in [0, 1], got {threshold}")
+    conf = confidence.astype(mx.float32)
+    passes = conf > threshold if strict else conf >= threshold
+    return _position_prefix(candidates, passes)
+
+
+def prefix_budget_transfer(cost: mx.array, candidates: mx.array, budget: float) -> mx.array:
+    """Commit the leftmost candidates that fit a cumulative uncertainty budget.
+
+    Candidates are visited in position order from the leftmost one and
+    committed while the running sum of their costs, the current one
+    included, stays within `budget`. The leftmost candidate always commits.
+    Nothing commits past the first candidate that does not fit, and a NaN or
+    infinite cost ends the prefix.
+
+    With `cost = -log(prob)` the sum is the negative log of the joint
+    probability of the committed span under the per-position marginals;
+    :attr:`TokenStats.entropy` is the other usual cost. Both are in nats.
+    This is the `PrefixBudget` rule proposed for SGLang (PR #55181). Unlike
+    :func:`entropy_bound_transfer`, which sorts by entropy and may commit
+    anywhere, the order here is the position.
+
+    Args:
+        cost: `(B, L)` non-negative per-position cost.
+        candidates: `(B, L)` bool, positions that may be committed.
+        budget: Finite budget `>= 0`, in the unit of `cost`.
+
+    Returns:
+        `(B, L)` bool, a subset of `candidates` with one or more commits per
+        non-empty row.
+    """
+    _check_rule_inputs(cost, candidates, "cost")
+    if not 0.0 <= budget < float("inf"):
+        raise ValueError(f"budget must be finite and >= 0, got {budget}")
+    spent = mx.cumsum(mx.where(candidates, cost.astype(mx.float32), 0.0), axis=-1)
+    return _position_prefix(candidates, spent <= budget)
+
+
 def transfer_schedule(num_masked: mx.array, steps: int) -> mx.array:
     """Per-step commit quota spreading each row's masked count over `steps`.
 
