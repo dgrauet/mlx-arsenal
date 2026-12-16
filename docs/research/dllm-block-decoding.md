@@ -37,6 +37,8 @@ caller.
 | `topk_transfer` | commit the `k` most confident, `k` per row | LLaDA / Fast-dLLM fixed quota |
 | `factor_transfer` | longest prefix with `(i+1)(1 − c_(i)) ≤ f` | Fast-dLLM `get_transfer_index_dynamic` |
 | `entropy_bound_transfer` | longest low-entropy prefix with `Σ_{j<i} H_(j) ≤ γ` | EB-Sampler, DiffusionGemma acceptance |
+| `frontier_transfer` | confident run from the leftmost candidate; falls back to that candidate | "Fast at the Frontier" frontier-only rule and fallback |
+| `prefix_budget_transfer` | leftmost candidates while `Σ cost ≤ budget`, in position order | SGLang `PrefixBudget` (PR #55181) |
 | `edit_transfer` | revise committed tokens when `x0 ≠ token` and `p > τ_edit` | LLaDA2.1/2.2 `editing_threshold`, Nemotron-Labs, SGLang JointThreshold |
 | `token_prob`, `drift_probe_masks`, `drift_remask` | re-score committed tokens under stride-class probe forwards, remask those whose confidence dropped | CoDR `generation.py` (`drift_threshold`, `num_partitions`) |
 | `apply_block_edits` | consume DELETE / SPLIT tokens in a fixed-length block, tracking original masks | LLaDA2.2, SGLang `JointThresholdInDel` |
@@ -90,6 +92,8 @@ Swap the commit rule to change the sampler:
 - Fast-dLLM factor: `factor_transfer(stats.prob, candidates, factor)`.
 - EB-Sampler: `entropy_bound_transfer(stats.entropy, candidates, gamma)`.
 - LLaDA2.x reference: `threshold_transfer(stats.prob, candidates, 0.95, strict=True)`.
+- Frontier only: `frontier_transfer(stats.prob, candidates, tau)`.
+- Prefix budget: `prefix_budget_transfer(-mx.log(stats.prob), candidates, eta)`.
 - Sampling: `token_stats(logits, temperature=t, key=k)` with a fresh key per
   step (`mx.random.split`).
 
@@ -445,6 +449,55 @@ flipping a near-tie (0.327 vs 0.326), not the commit rules:
   uncached window and a prefix cache therefore disagree; with the same
   cache path the run matches.
 
+### Frontier and prefix-budget rules on LLaDA2.1-mini (2026-12)
+
+`threshold_transfer` commits confident tokens anywhere in the window and
+falls back to the most confident one anywhere. *Fast at the Frontier,
+Wrong at the Fallback* (Makarov et al., arXiv 2611.20693) traces most
+wide-window failures to commits made ahead of still-masked text and to
+that fallback. The two position-ordered rules avoid both.
+
+Setup: `mlx-community/LLaDA2.1-mini-4bit` through the mlx-vlm 0.8.5
+forward and prefix cache, greedy, the first 80 questions of the paper's
+GSM8K subset with its prompt, threshold 0.9 (strict), budget 0.7 nats on
+`-log p`, at most 256 generated tokens, decoding stopped once an EOS has no
+mask to its left. Block 32 is the model's default; block 256 is a window
+eight times wider.
+
+| Block | Rule | Correct / 80 | Forwards per question | Tokens per forward | Fallback steps | Commits ahead of a mask |
+|---|---|---|---|---|---|---|
+| 32 | `threshold_transfer` | 40 | 69.5 | 3.34 | 43% | 45% |
+| 32 | `frontier_transfer` | 42 | 71.5 | 3.28 | 45% | 0% |
+| 32 | `prefix_budget_transfer` | 40 | 54.2 | 4.36 | 38% | 0% |
+| 256 | `threshold_transfer` | 5 | 279.2 | 1.33 | 81% | 79% |
+| 256 | `frontier_transfer` | 25 | 224.9 | 1.39 | 80% | 0% |
+| 256 | `prefix_budget_transfer` | 20 | 198.8 | 1.59 | 81% | 0% |
+
+Paired against `threshold_transfer` on the same questions:
+
+| Block | Rule | Gained | Lost |
+|---|---|---|---|
+| 32 | `frontier_transfer` | 3 | 1 |
+| 32 | `prefix_budget_transfer` | 3 | 3 |
+| 256 | `frontier_transfer` | 20 | 0 |
+| 256 | `prefix_budget_transfer` | 17 | 2 |
+
+Reading:
+
+- At the wide window the threshold rule collapses (5 / 80) and the
+  frontier rule recovers a large part of the loss (25 / 80) with fewer
+  forwards. This agrees with the paper's direction.
+- At the default block the three rules are equally accurate; the prefix
+  budget needs 22% fewer forwards.
+- The wide window is still worse and slower than the default block for
+  every rule on this model: about 80% of the steps are fallbacks that
+  commit a single token.
+
+Limits: one model, one task, one threshold and one budget, 80 questions.
+The 256-token cap cut off about half of the answers before their
+`\boxed{}` at block 32 (37 to 39 of 80), which lowers every absolute
+accuracy; the comparison between rules is on equal terms.
+
 ### CoDR parity with the reference (2026-10)
 
 The CoDR loop above was run against the official PyTorch `generate`
@@ -484,5 +537,7 @@ paper's models (LLaDA-8B, Dream-7B) are not in the local cache.
 - dInfer: <https://github.com/inclusionAI/dInfer>
 - SGLang dLLM: <https://github.com/sgl-project/sglang/tree/main/python/sglang/srt/dllm>
 - EB-Sampler: <https://arxiv.org/abs/2505.24857>
+- Fast at the Frontier: <https://arxiv.org/abs/2611.20693>, code <https://github.com/rmakarovv/fast-at-the-frontier> (MIT)
+- SGLang PrefixBudget: <https://github.com/sgl-project/sglang/pull/55181>
 - CoDR: <https://arxiv.org/abs/2610.08833>, code <https://github.com/YueWu0301/CoDR> (Apache-2.0)
 - mlx-vlm diffusion engine: <https://github.com/Blaizzy/mlx-vlm>
