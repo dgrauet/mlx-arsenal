@@ -51,6 +51,7 @@ from .uniform_decode import (
     renoise,
     uniform_canvas,
 )
+from .unipc import UniPCMultistepScheduler, unipc_weights, x0_from_model_output
 from .verified_cache import VerifiedFeatureCache, geometric_threshold
 from .window_residual import WindowResidualController
 
@@ -82,6 +83,9 @@ __all__ = [
     "edit_transfer",
     "entropy_bound_transfer",
     "euler_step",
+    "UniPCMultistepScheduler",
+    "unipc_weights",
+    "x0_from_model_output",
     "factor_transfer",
     "geometric_threshold",
     "get_sampling_sigmas",
