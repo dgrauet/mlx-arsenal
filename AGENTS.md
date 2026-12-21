@@ -8,6 +8,23 @@ Project guidance for coding agents working in this repo.
 
 When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over hand-rolling.
 
+## Scope (doctrine)
+
+- **Model-agnostic.** The library serves many families (image/video diffusion,
+  transformers, dLLMs, audio, 3D). Frame a primitive by its pattern (cache-then-reuse,
+  forecast-then-verify, sparse-attention archetype), never by one target model; use
+  abstract axes (`step_index`, `num_steps`) when several iterative paradigms share it.
+- **The caller orchestrates.** Ship pieces, not end-to-end wrappers: no `*Runner`, no
+  composite controllers. Extract an orchestrator only once two mature ports write the
+  same loop.
+- **No per-model calibration tooling** (layer ablation, threshold search, calibration
+  datasets): the library ships the mechanism, the caller owns the tuning.
+- **ADRs are for substance.** A batch of thin primitives (mostly glue, hard parts on the
+  caller side) gets one opinionated module plus a `docs/research/` note, not a multi-PR
+  ADR roadmap.
+- **Public repo.** Code adapted from another project needs a compatible license and an
+  attribution in the module docstring (see `diffusion/softcache.py`, `diffusion/unipc.py`).
+
 ## Layout
 
 - `src/mlx_arsenal/` — `src/` package layout (migrated from flat layout in a106fa0). Submodules: `attention`, `conv`, `diffusion`, `encoding`, `ffn`, `layout`, `loader`, `modulation`, `moe`, `norm`, `rasterize`, `rope`, `spatial`, `streaming`, `tiling`.
@@ -25,11 +42,43 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
 
 ## Workflow
 
-- Install dev: `pip install -e ".[dev]"` (or `uv sync --extra dev`).
-- Lint: `ruff check src/mlx_arsenal tests` + `ruff format --check ...`
-- Type-check: `ty check`
-- Tests: `pytest tests/ -v`
+- Install dev: `uv sync --extra dev`, then run everything through `uv run` (a global
+  `pytest` picks up another MLX and reports phantom failures).
+- Gate, all of it before every push (CI runs each as a separate step):
+  `uv run ruff check src tests`, `uv run ruff format --check src tests`, `uv run ty check`,
+  `uv run pytest tests/`, `uv lock --check`; plus `mkdocs build --strict` when `docs/`
+  changes.
+- **ty on the whole matrix.** CI type-checks on Python 3.10, 3.11 and 3.12, which resolve
+  different numpy versions whose stubs disagree with mlx's; with `unused-ignore-comment`
+  as an error, a `ty: ignore` can fail in either direction. Run ty in a 3.10 and a 3.12
+  env; for third-party stub mismatches prefer an `Any` shim (`src/mlx_arsenal/_typing.py`)
+  over scattered ignores.
+- **Tests stay in ty scope**: never exclude `tests/**`; fix at the line (`assert x is not None`,
+  `cast(...)`, targeted `# ty: ignore[<rule>]`).
+- `uv run` may rewrite `uv.lock`: check `git status` before committing. Dependabot bumps
+  edit `pyproject.toml` only: run `uv lock` on its branch after merging `origin/main`.
+- After a layout change, grep every config file (`.pre-commit-config.yaml`, `pyproject.toml`,
+  `mkdocs.yml`, workflows) for the old path: the `src/` move left a pre-commit hook silently
+  skipping every source file for two months.
 - Pre-commit hooks are wired up — install with `pre-commit install`.
+
+## Evidence for a new primitive
+
+- **Mutation check** on each new test (break the code, see it fail). Clear `__pycache__`
+  between mutate/restore runs: a same-size edit within the same second reuses stale
+  bytecode.
+- **Benchmarks against a converged reference**, at matched NFE or density; count how often
+  the feature actually triggers; for step-skipping samplers add the control "plain solver
+  on the steps the method computed" (it explained SoftCache's gain on ERNIE).
+- Report negative and neutral results in the `docs/research/` note instead of dropping them.
+
+## MLX pitfalls
+
+- `put_along_axis` has no int64/uint64 GPU kernel: scatter in int32.
+- A slice is a view that pins its parent buffer: `mx.contiguous` to release it.
+- Memory tests need `gc.collect()` and must drop lazy outputs (their graph keeps inputs alive).
+- MLX 0.32.4 `mx.concatenate` / `mx.pad` are wrong past 2^31 output elements (fixed in
+  0.32.5): keep chunking large masks under 2^30 elements while the floor is `>=0.32.1`.
 
 ## Governance
 
