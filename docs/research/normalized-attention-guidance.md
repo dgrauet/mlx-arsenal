@@ -43,7 +43,7 @@ the hook point (after the attention, before the output projection).
 
 - **Float32.** The norms and the blend run in float32 and the result is cast
   back. Reducing in bf16 saturates on long rows (see the reductions
-  convention in `CLAUDE.md`); a test covers a 2^20-element row.
+  convention in `AGENTS.md`); a test covers a 2^20-element row.
 - **No NaN on all-zero positives.** The reference divides by `‖z⁺‖₁`. Here
   a token where both norms are 0 keeps its (zero) guidance, and a token with
   a zero positive and a nonzero guidance is clipped to 0, the reference's
