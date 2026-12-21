@@ -87,3 +87,13 @@ Repo follows [Intendant](https://github.com/dgrauet/intendant) governance (`.int
 ## Related skills
 
 - `mlx-porting` — for translating PyTorch / CUDA diffusion / transformer code to MLX. Always invoke when working on a port.
+
+## CI and the macOS runner budget
+
+GitHub's macOS runners are scarce (jobs can queue for hours), so the macOS jobs in
+`.github/workflows/ci.yml` are a final check, not the development loop: run the full
+local gate before pushing and push a pull request once it is ready, not every commit.
+They run on pull requests that change code (newest Python only), and with the full matrix
+on release PRs, weekly and on demand (`gh workflow run CI`); they are skipped on draft
+PRs, docs-only changes and pushes to `main`. Branch protection requires the `tests passed`
+gate, not the per-version checks. Policy: `.github/scripts/ci-plan.sh`.
