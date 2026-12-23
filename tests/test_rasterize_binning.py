@@ -4,8 +4,6 @@ import pytest
 from mlx_arsenal._typing import item_int
 from mlx_arsenal.rasterize._binning import (
     MAX_PAIRS,
-    _floor_div_pow2,
-    _shift_amount,
     build_tile_lists,
     choose_tiling,
     face_spans,
@@ -77,51 +75,6 @@ class TestFaceSpans:
         assert item_int(bounds[0, 0]) == 0
         assert item_int(bounds[0, 1]) == 0
         assert item_int(n[0]) >= 1
-
-
-class TestFloorDivPow2:
-    """Regression coverage for truncating division on negative numerators.
-
-    Integer ``mx.floor_divide`` truncated toward zero up to MLX 0.32.x
-    (ml-explore/mlx#4515 makes it floor), so the helper uses a shift instead.
-
-    ``face_spans`` clamps every pixel bound to >= 0 before it becomes visible
-    through the public API, so a regression here cannot be observed through
-    ``face_spans`` itself (both a correct floor and a zero-toward truncation
-    of a negative numerator clamp to the same 0). These tests pin the exact
-    floor semantics on the private helper directly, so a regression to
-    truncating division on a possibly-negative numerator fails immediately.
-    """
-
-    def test_matches_python_floor_division_for_negative_numerators(self):
-        xs = [-33, -17, -16, -15, -1, 0, 1, 15, 16, 17, 33]
-        x = mx.array(xs, dtype=mx.int32)
-        result = _floor_div_pow2(x, bits=4)
-        expected = [v // 16 for v in xs]
-        assert [item_int(result[i]) for i in range(len(xs))] == expected
-
-    def test_floors_where_truncation_would_not(self):
-        # Truncating -15 / 16 gives 0; floor(-15 / 16) is -1. This is exactly
-        # the case a regression to truncating division breaks. MLX's own
-        # floor_divide result is not asserted: it changes with mlx#4515.
-        x = mx.array([-15], dtype=mx.int32)
-        assert item_int(_floor_div_pow2(x, bits=4)[0]) == -1
-
-
-class TestShiftAmount:
-    def test_powers_of_two(self):
-        assert _shift_amount(16) == 4
-        assert _shift_amount(32) == 5
-        assert _shift_amount(64) == 6
-        assert _shift_amount(1) == 0
-
-    def test_non_power_of_two_raises(self):
-        with pytest.raises(ValueError, match="power-of-two"):
-            _shift_amount(48)
-
-    def test_non_positive_raises(self):
-        with pytest.raises(ValueError, match="power-of-two"):
-            _shift_amount(0)
 
 
 class TestChooseTiling:

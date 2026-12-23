@@ -1,7 +1,7 @@
 """Tests for attention module (masks)."""
 
 import math
-from typing import Any, cast
+from typing import cast
 
 import mlx.core as mx
 import pytest
@@ -129,10 +129,6 @@ class TestSlidingWindowMask:
         windowed = sliding_window_mask(seq_len=4, window_size=100)[0, 0]
         assert mx.array_equal(causal, windowed).item()
 
-    @pytest.mark.skipif(
-        "window_size" not in (mx.fast.scaled_dot_product_attention.__doc__ or ""),
-        reason="native sliding-window SDPA needs MLX >= 0.32.5",
-    )
     @pytest.mark.parametrize(("window", "offset"), [(1, 0), (5, 0), (5, 12), (64, 12)])
     def test_matches_native_causal_window(self, window: int, offset: int):
         # The docstring points callers to MLX's native window: pin that the
@@ -146,12 +142,11 @@ class TestSlidingWindowMask:
         expected = mx.fast.scaled_dot_product_attention(
             q, k, v, scale=scale, mask=sliding_window_mask(L, window, offset=offset)
         )
-        # Passed through a dict so the call type-checks against pre-0.32.5 stubs.
-        native: dict[str, Any] = {"window_size": window, "mask": "causal"}
-        out = mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, **native)
+        out = mx.fast.scaled_dot_product_attention(
+            q, k, v, scale=scale, window_size=window, mask="causal"
+        )
         assert mx.allclose(out, expected, atol=1e-5).item()
-        no_causal: dict[str, Any] = {"window_size": window}
-        two_sided = mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, **no_causal)
+        two_sided = mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, window_size=window)
         if window > 1 and offset == 0:
             assert not mx.allclose(two_sided, expected, atol=1e-5).item()
 

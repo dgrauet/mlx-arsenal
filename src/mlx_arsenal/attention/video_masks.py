@@ -12,7 +12,7 @@ blocked. The shape broadcasts over batch and head axes expected by
 
 No mask built here has an empty row. Adding two of them intersects their
 patterns and can leave a query with no allowed key; with such an additive
-all-`-inf` row, MLX up to 0.32.5 returns NaN for that query. Intersect
+all-`-inf` row, MLX (0.33.0 included) can return NaN for that query. Intersect
 only patterns that all keep the diagonal, or combine with `mx.maximum`
 (a union).
 

@@ -194,7 +194,8 @@ No gate changes status. Three statements above are dated.
 `metal::remove_addrspace_t` from the `integral_const_binop` macro). The
 other nine are byte-identical to 0.32.4. The kernel builds against the
 new header and `tests/test_attention_sol_kernel.py` passes on 0.32.5, so
-"none of the ten headers changed" holds only up to `55626cb`.
+"none of the ten headers changed" holds only up to `55626cb`. MLX 0.33.0
+ships all ten byte-identical to 0.32.5, and the same tests pass on it.
 
 **Gate 4, the `sol-engine` licence.** The branch README has a "License"
 section: "Code in this repository is released under the Apache-2.0

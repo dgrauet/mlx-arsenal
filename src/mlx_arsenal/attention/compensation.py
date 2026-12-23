@@ -32,9 +32,7 @@ from mlx_arsenal.attention._thw import validate_thw as _validate_thw
 
 _STD_FLOOR = 1e-6
 #: Most mask elements one dense SDPA call materializes; longer inputs run in
-#: chunks of query rows. MLX <= 0.32.4 concatenates wrongly past 2^31
-#: elements (fixed upstream in ml-explore/mlx#4758, unreleased), and the
-#: chunks also bound the dense backend's peak memory.
+#: chunks of query rows, which bounds the dense backend's peak memory.
 _MASK_ELEMENTS = 2**30
 
 
