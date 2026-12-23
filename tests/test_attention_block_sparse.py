@@ -111,9 +111,9 @@ class TestBlockSparseAttention:
     @pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
     @pytest.mark.parametrize("D", [4, 64, 128])
     def test_without_compensation_empty_rows_are_zero(self, D, dtype):
-        # A query block that keeps no key block has an empty softmax. MLX up
-        # to 0.32.5 answers NaN, mean(V) or 0 depending on the mask kind and
-        # the SDPA path; the contract here is 0, as on MLX >= 0.33.
+        # A query block that keeps no key block has an empty softmax. SDPA
+        # answers NaN, mean(V) or 0 depending on the mask kind and its path
+        # (still on MLX 0.33.0); the contract here is 0.
         B, H, Sq, Sk, bs = 1, 2, 40, 24, 8
         q, k, v = (x.astype(dtype) for x in _qkv(B, H, Sq, Sk, D, seed=31))
         m = np.zeros((1, H, 5, 3), dtype=np.float32)

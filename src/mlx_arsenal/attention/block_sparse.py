@@ -66,8 +66,10 @@ def block_sparse_attention(
     :func:`~mlx_arsenal.attention.centroid_compensated_attention` with
     ``labels = mx.arange(S) // block_size``. With ``compensate=False``, skipped
     blocks are dropped; a query block that keeps no key block then has an
-    empty softmax and its output rows are ``0``, on every MLX version (as
-    ``mx.fast.scaled_dot_product_attention`` itself does from MLX 0.33).
+    empty softmax and its output rows are ``0``. MLX does not guarantee that
+    by itself: up to 0.33.0 at least, some paths of
+    ``mx.fast.scaled_dot_product_attention`` return NaN or a finite nonzero
+    value for a fully masked row.
 
     The call never reads an array on the host: only shapes and dtypes are
     checked, so it stays lazy and works inside :func:`mx.compile`. The mask
@@ -79,8 +81,8 @@ def block_sparse_attention(
     The dense backend materializes a ``(1|B, 1|H, rows, Sk + Ck)`` mask in
     ``q.dtype`` (``(1|B, 1|H, rows, Sk)`` booleans without compensation),
     per batch and head only when ``block_mask`` varies over them, and runs
-    the query rows in chunks that keep each mask under 2^30 elements. This
-    also avoids MLX <= 0.32.4 concatenating wrongly past 2^31 elements.
+    the query rows in chunks that keep each mask under 2^30 elements, which
+    bounds the peak memory.
 
     Args:
         q: ``(B, H, Sq, D)`` queries.
@@ -147,7 +149,7 @@ def block_sparse_attention(
         out = mx.fast.scaled_dot_product_attention(
             q[:, :, r0:r1], k, v, scale=s, mask=tok[..., : r1 - r0, :Sk]
         )
-        # MLX <= 0.32.5 answers mean(V) or 0 for an empty row, by SDPA path.
+        # SDPA answers mean(V) or 0 for an empty row, by path (still on MLX 0.33.0).
         some = mx.repeat(keep[..., c0:c1, :].any(axis=-1), block_size, axis=-1)
         outs.append(mx.where(some[..., : r1 - r0, None], out, mx.zeros_like(out)))
     return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
