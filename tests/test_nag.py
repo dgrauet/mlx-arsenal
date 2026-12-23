@@ -90,7 +90,7 @@ class TestNormalizedAttentionGuidance:
         np.testing.assert_allclose(np.array(out.astype(mx.float32)), ref, rtol=2e-2, atol=2e-2)
 
     def test_long_bf16_rows_reduce_in_float32(self):
-        # bf16 axis sums saturate past ~2^19 elements per row on MLX 0.32.
+        # bf16 axis sums saturate past ~2^19 elements per row on MLX 0.33.
         pos = mx.ones((1, 1, 2**20), dtype=mx.bfloat16)
         out = normalized_attention_guidance(
             pos, mx.zeros_like(pos), scale=11.0, tau=2.5, alpha=0.25

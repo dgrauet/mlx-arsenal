@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(not mx.metal.is_available(), reason="needs a Met
 #: M2 Pro (MLX 0.32.5): 1.2e-4, 9.6e-4, 6.0e-7.
 ATOL = {mx.float16: 1e-3, mx.bfloat16: 8e-3, mx.float32: 1e-5}
 
-#: The headers the kernel inlines from MLX 0.32.4 (and MLX main at c69303b). A change means:
+#: The headers the kernel inlines from MLX 0.33.0. A change means:
 #: re-check the kernel against the new headers, then update this list.
 EXPECTED_HEADERS = {
     "steel/attn/attn.h",

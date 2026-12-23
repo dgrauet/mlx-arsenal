@@ -203,7 +203,7 @@ class TestClassifyHeadsFromQK:
 
 
 class TestLowPrecisionMass:
-    """MLX 0.32 axis reductions in bf16 saturate past ~2**19 elements per row.
+    """MLX 0.33 axis reductions in bf16 saturate past ~2**19 elements per row.
 
     ``classify_heads_from_probs`` sums S*S probabilities per (batch, head):
     with bf16 probs that already happens at S = 2048.

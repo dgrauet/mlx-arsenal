@@ -71,7 +71,6 @@ class TestReferenceParity:
         ],
     )
     def test_size_one_axes(self, shape, axes, ref_axes):
-        # MLX 0.32 rfftn is wrong when the last transformed axis has length 1.
         x = rand(shape, seed=6)
         out = sea_filter(array_from_any(x), 0.6, 0.4, axes=axes)
         ref = reference_sea(x, 0.6, 0.4, ref_axes, 2.0)
