@@ -98,9 +98,9 @@ only handles the discovery + indexing.
 
 ## Requirements
 
-- Python >= 3.10
-- MLX >= 0.32.1
-- Apple Silicon Mac
+- Python >= 3.11
+- MLX >= 0.33.0
+- Apple Silicon Mac, macOS 15 or later
 
 ## Development
 

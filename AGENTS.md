@@ -35,7 +35,7 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
 
 - **Tensor layout:** channels-last (NHWC / NDHWC) by default — MLX-native. Conversion helpers live in `mlx_arsenal.layout`.
 - **Dim names in code:** uppercase single-letters (`B`, `C`, `H`, `W`, `T`, `D`, `L`) are idiomatic — `ruff` rule `N806` is disabled for this reason.
-- **Reductions in float32:** cast caller-dtype tensors to `float32` before `sum` / `mean` / `logsumexp`. On MLX 0.32, bf16 axis reductions saturate past ~2^19 elements per row (a mean of 3.0 comes out as 0.5), fp16 ones overflow past 65504, and even whole-tensor bf16 results are rounded to 8 mantissa bits.
+- **Reductions in float32:** cast caller-dtype tensors to `float32` before `sum` / `mean` / `logsumexp`. On MLX 0.33, bf16 axis reductions saturate past ~2^19 elements per row (a mean of 3.0 comes out as 0.5), fp16 ones overflow past 65504, and even whole-tensor bf16 results are rounded to 8 mantissa bits.
 - **Type hints:** required (`PYTHON_QU003` strict mode via `ty`). Use `T | None` not `Optional[T]`. Prefer `from collections.abc` for `Callable`, `Sequence`, etc.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) — enforced by `commitlint` (config-conventional / Angular) in CI. Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`. Release commits are emitted by release-please as `chore(main): release X.Y.Z` (special-cased in `commitlint.config.cjs`) — never write them by hand.
 - **Versioning:** SemVer 2.0.0. Releases are cut via `release-please`.
@@ -48,9 +48,9 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
   `uv run ruff check src tests`, `uv run ruff format --check src tests`, `uv run ty check`,
   `uv run pytest tests/`, `uv lock --check`; plus `mkdocs build --strict` when `docs/`
   changes.
-- **ty on the whole matrix.** CI type-checks on Python 3.10, 3.11 and 3.12, which resolve
+- **ty on the whole matrix.** CI type-checks on Python 3.11 and 3.12, which can resolve
   different numpy versions whose stubs disagree with mlx's; with `unused-ignore-comment`
-  as an error, a `ty: ignore` can fail in either direction. Run ty in a 3.10 and a 3.12
+  as an error, a `ty: ignore` can fail in either direction. Run ty in a 3.11 and a 3.12
   env; for third-party stub mismatches prefer an `Any` shim (`src/mlx_arsenal/_typing.py`)
   over scattered ignores.
 - **Tests stay in ty scope**: never exclude `tests/**`; fix at the line (`assert x is not None`,
@@ -77,8 +77,9 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
 - `put_along_axis` has no int64/uint64 GPU kernel: scatter in int32.
 - A slice is a view that pins its parent buffer: `mx.contiguous` to release it.
 - Memory tests need `gc.collect()` and must drop lazy outputs (their graph keeps inputs alive).
-- MLX 0.32.4 `mx.concatenate` / `mx.pad` are wrong past 2^31 output elements (fixed in
-  0.32.5): keep chunking large masks under 2^30 elements while the floor is `>=0.32.1`.
+- `mx.fast.scaled_dot_product_attention` gives NaN or a finite nonzero value for a fully
+  masked row on some paths (MLX 0.33.0, head dim 64 / 80 / 128 with more than 8 query rows):
+  zero those rows explicitly.
 
 ## Governance
 

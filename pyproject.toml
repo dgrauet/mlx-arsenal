@@ -8,23 +8,21 @@ version = "0.21.0"
 description = "Reusable mid-level building blocks for MLX — the missing layer between mlx.nn and full model implementations"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "dgrauet" }]
 keywords = ["mlx", "apple-silicon", "deep-learning", "machine-learning"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    # 0.32.1 floor: the rasterizer needs mx.searchsorted (added in 0.32), and
-    # 0.32.0 shipped without the bundled .pyi stubs (ml-explore/mlx#3916),
-    # breaking `ty check`; 0.32.1 restores them.
-    "mlx>=0.32.1",
+    # 0.33 floor: the version the library is developed and tested on. It has no
+    # wheels for Python 3.10 or macOS 14.
+    "mlx>=0.33.0",
     "numpy>=1.24",
 ]
 
@@ -53,7 +51,7 @@ include = ["mlx_arsenal*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP"]
@@ -75,7 +73,7 @@ source = ["mlx_arsenal"]
 
 [tool.ty.environment]
 # Pin to the minimum supported interpreter so checks match `requires-python`.
-python-version = "3.10"
+python-version = "3.11"
 
 [tool.ty.terminal]
 # Strict mode: any warning-level diagnostic is a hard failure (non-zero exit).

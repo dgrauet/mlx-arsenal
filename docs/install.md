@@ -2,9 +2,9 @@
 
 ## Requirements
 
-- Python ≥ 3.10
-- [MLX](https://github.com/ml-explore/mlx) ≥ 0.32.1
-- Apple Silicon Mac (M1 / M2 / M3 / M4)
+- Python ≥ 3.11
+- [MLX](https://github.com/ml-explore/mlx) ≥ 0.33.0
+- Apple Silicon Mac (M1 / M2 / M3 / M4), macOS 15 or later
 
 ## From PyPI
 
