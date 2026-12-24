@@ -11,7 +11,8 @@ The kernel is MLX's steel flash-attention loop
 4 simdgroups, the tile shape MLX uses for head dim 128 on GPUs without neural
 accelerators) run over the routed key blocks only, then over the centroids of
 the skipped blocks. A skipped block enters the softmax once, as its key
-centroid with a ``log(block length)`` bias and its value mean:
+centroid with a ``log(block length)`` bias and its value mean (or their
+versions weighted at the head's mean query, ``anchor="mean"``):
 ``exp(s + ln L) * mean(V) = exp(s) * sum(V)``. This is the compensation of
 Sol-Attn (arXiv 2607.24027, Eqs. 8-10) and what the dense backend of
 ``block_sparse_attention(compensate=True)`` computes. The code is adapted from
@@ -25,6 +26,7 @@ the scheduled CI job uses to build against MLX main.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from pathlib import Path
@@ -32,6 +34,8 @@ from typing import Any
 
 import mlx
 import mlx.core as mx
+
+from mlx_arsenal.attention.compensation import Anchor
 
 #: Tokens per routing block; the kernel's indexing assumes it.
 BLOCK = 64
@@ -162,6 +166,7 @@ METAL_FUNC void sol_attention_impl(
   V += b * vs_b + h * vs_h;
   KC += bh * nb * BD;
   VC += bh * nb * BD;
+  CB += bh * nb;
   R += (bh * nb + q0 / 64) * nb;
   O += ((ulong(b) * N + q0) * H + h) * BD;
   const int q_rem = N - q0;
@@ -267,6 +272,52 @@ _SUM_BODY = r"""
   ks[gid] = sk; vs[gid] = sv;
 """
 
+# One thread per (batch * head, block): softmax weights of the block's tokens at the
+# anchor query r, and the log-sum-exp of their logits.
+_WEIGHTS_BODY = r"""
+  const uint H = ip[0], N = ip[1], nb = ip[2];
+  const uint gid = thread_position_in_grid.x;
+  const uint c = gid % nb, bh = gid / nb;
+  const uint b = bh / H, h = bh % H;
+  const uint t0 = c * 64, n = min(64u, N - t0);
+  const ulong base = b * k_strides[0] + h * k_strides[1] + t0 * k_strides[2];
+  const uint r0 = bh * BD;
+  float a[64];
+  float top = -INFINITY;
+  for (uint t = 0; t < n; t++) {
+    const ulong row = base + t * k_strides[2];
+    float4 acc = 0.0f;
+    for (uint d = 0; d < BD; d += 4) {
+      acc += float4(k[row + d], k[row + d + 1], k[row + d + 2], k[row + d + 3])
+           * float4(r[r0 + d], r[r0 + d + 1], r[r0 + d + 2], r[r0 + d + 3]);
+    }
+    a[t] = sc[0] * (acc.x + acc.y + acc.z + acc.w);
+    top = max(top, a[t]);
+  }
+  float total = 0.0f;
+  for (uint t = 0; t < n; t++) { a[t] = exp(a[t] - top); total += a[t]; }
+  for (uint t = 0; t < 64; t++) { w[gid * 64 + t] = t < n ? a[t] / total : 0.0f; }
+  lse[gid] = top + log(total);
+"""
+
+# As _SUM_BODY, each token weighted by w.
+_WEIGHTED_SUM_BODY = r"""
+  const uint H = ip[0], N = ip[1], nb = ip[2];
+  const uint gid = thread_position_in_grid.x;
+  const uint d = gid % BD;
+  const uint c = (gid / BD) % nb;
+  const uint bh = gid / (BD * nb);
+  const uint b = bh / H, h = bh % H;
+  const uint t0 = c * 64, n = min(64u, N - t0);
+  const uint w0 = (bh * nb + c) * 64;
+  float sk = 0.0f, sv = 0.0f;
+  for (uint t = 0; t < n; t++) {
+    sk += w[w0 + t] * float(k[b * k_strides[0] + h * k_strides[1] + (t0 + t) * k_strides[2] + d]);
+    sv += w[w0 + t] * float(v[b * v_strides[0] + h * v_strides[1] + (t0 + t) * v_strides[2] + d]);
+  }
+  ks[gid] = sk; vs[gid] = sv;
+"""
+
 # mlx types `fast.metal_kernel` as returning `object`; the kernels are callables.
 # Built kernels per include root. mlx types `fast.metal_kernel` as returning `object`.
 _KERNELS: dict[Path, dict[str, Any]] = {}
@@ -338,18 +389,67 @@ def _kernels() -> dict[str, Any]:
                 source=_SUM_BODY,
                 ensure_row_contiguous=False,
             ),
+            "weights": mx.fast.metal_kernel(
+                name="arsenal_anchor_weights",
+                input_names=["k", "r", "ip", "sc"],
+                output_names=["w", "lse"],
+                source=_WEIGHTS_BODY,
+                ensure_row_contiguous=False,
+            ),
+            "weighted_sum": mx.fast.metal_kernel(
+                name="arsenal_weighted_block_sums",
+                input_names=["k", "v", "w", "ip"],
+                output_names=["ks", "vs"],
+                source=_WEIGHTED_SUM_BODY,
+                ensure_row_contiguous=False,
+            ),
         }
         _KERNELS[inc] = kernels
     return _KERNELS[inc]
 
 
+def _anchored_block_summaries(
+    q: mx.array, k: mx.array, v: mx.array, scale: float
+) -> tuple[mx.array, mx.array, mx.array]:
+    """Float32 key, value and log2 bias of every block, summarized at the head's mean query."""
+    B, H, N, D = k.shape
+    nb = -(-N // BLOCK)
+    kernels = _kernels()
+    ip = mx.array([H, N, nb], dtype=mx.int32)
+    r = q.astype(mx.float32).mean(axis=2)
+    w, lse = kernels["weights"](
+        inputs=[k, r, ip, mx.array([scale], dtype=mx.float32)],
+        template=[("BD", D)],
+        grid=(B * H * nb, 1, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[(B, H, nb, BLOCK), (B, H, nb)],
+        output_dtypes=[mx.float32] * 2,
+    )
+    kc, vc = kernels["weighted_sum"](
+        inputs=[k, v, w, ip],
+        template=[("BD", D)],
+        grid=(B * H * nb * D, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(B, H, nb, D)] * 2,
+        output_dtypes=[mx.float32] * 2,
+    )
+    bias = lse - scale * (kc * r[:, :, None]).sum(axis=-1)
+    return kc, vc, bias * math.log2(math.e)
+
+
 def block_sparse_kernel(
-    q: mx.array, k: mx.array, v: mx.array, *, block_mask: mx.array, scale: float
+    q: mx.array,
+    k: mx.array,
+    v: mx.array,
+    *,
+    block_mask: mx.array,
+    scale: float,
+    anchor: Anchor = "zero",
 ) -> mx.array:
     """Compensated block-sparse attention on the Metal kernel.
 
     Computes what ``block_sparse_attention(q, k, v, block_mask=block_mask,
-    scale=scale)`` computes with ``block_size=64`` and ``compensate=True``.
+    scale=scale, anchor=anchor)`` computes with ``block_size=64`` and ``compensate=True``.
     No input checks: the caller guarantees the contract below.
 
     Args:
@@ -360,6 +460,7 @@ def block_sparse_kernel(
             64)``: ``0`` routes the key block exactly, anything else replaces
             it by its centroid. The diagonal must be routed.
         scale: Softmax scale.
+        anchor: As in ``block_sparse_attention``.
 
     Returns:
         ``(B, N, H, D)`` in ``q.dtype``; ``.transpose(0, 2, 1, 3)`` gives the
@@ -369,17 +470,19 @@ def block_sparse_kernel(
     nb = -(-N // BLOCK)
     kernels = _kernels()
     ip = mx.array([H, N, nb], dtype=mx.int32)
-    ks, vs = kernels["sum"](
-        inputs=[k, v, ip],
-        template=[("BD", D)],
-        grid=(B * H * nb * D, 1, 1),
-        threadgroup=(256, 1, 1),
-        output_shapes=[(B, H, nb, D)] * 2,
-        output_dtypes=[mx.float32] * 2,
-    )
-    lengths = mx.minimum(BLOCK, N - mx.arange(nb) * BLOCK).astype(mx.float32)
-    kc = (ks / lengths[:, None]).astype(k.dtype)
-    vmean = (vs / lengths[:, None]).astype(v.dtype)
+    if anchor == "mean":
+        kc, vc, bias = _anchored_block_summaries(q, k, v, scale)
+    else:
+        ks, vs = kernels["sum"](
+            inputs=[k, v, ip],
+            template=[("BD", D)],
+            grid=(B * H * nb * D, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(B, H, nb, D)] * 2,
+            output_dtypes=[mx.float32] * 2,
+        )
+        lengths = mx.minimum(BLOCK, N - mx.arange(nb) * BLOCK).astype(mx.float32)
+        kc, vc, bias = ks / lengths[:, None], vs / lengths[:, None], mx.log2(lengths)
     route = mx.contiguous(mx.broadcast_to(mx.equal(block_mask, 0), (B, H, nb, nb)).astype(mx.uint8))
     bq, bk, wm = 32, 16, 4
     return kernels["attn"](
@@ -387,9 +490,9 @@ def block_sparse_kernel(
             q,
             k,
             v,
-            kc,
-            vmean,
-            mx.log2(lengths),
+            mx.contiguous(kc.astype(k.dtype)),
+            mx.contiguous(vc.astype(v.dtype)),
+            mx.contiguous(mx.broadcast_to(bias, (B, H, nb))),
             route,
             ip,
             mx.array([scale], dtype=mx.float32),

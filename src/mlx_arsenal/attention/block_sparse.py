@@ -22,7 +22,7 @@ import math
 import mlx.core as mx
 
 from mlx_arsenal.attention import compensation
-from mlx_arsenal.attention.compensation import _centroid_attention
+from mlx_arsenal.attention.compensation import Anchor, _centroid_attention, _check_anchor
 
 
 def block_sparse_kernel_available(dtype: mx.Dtype, head_dim: int) -> bool:
@@ -50,6 +50,7 @@ def block_sparse_attention(
     block_size: int = 64,
     compensate: bool = True,
     scale: float | None = None,
+    anchor: Anchor = "zero",
 ) -> mx.array:
     """Attention restricted to the (query block, key block) pairs a block mask keeps.
 
@@ -71,6 +72,10 @@ def block_sparse_attention(
     ``mx.fast.scaled_dot_product_attention`` return NaN or a finite nonzero
     value for a fully masked row.
 
+    ``anchor="mean"`` summarizes a skipped block at the head's mean query
+    instead of the zero query: same routing and per-query cost, lower error.
+    See :func:`~mlx_arsenal.attention.centroid_compensated_attention`.
+
     The call never reads an array on the host: only shapes and dtypes are
     checked, so it stays lazy and works inside :func:`mx.compile`. The mask
     must be floating point; an entry of exactly ``0`` keeps its block and
@@ -80,7 +85,8 @@ def block_sparse_attention(
 
     The dense backend materializes a ``(1|B, 1|H, rows, Sk + Ck)`` mask in
     ``q.dtype`` (``(1|B, 1|H, rows, Sk)`` booleans without compensation),
-    per batch and head only when ``block_mask`` varies over them, and runs
+    per batch and head only when ``block_mask`` varies over them or with
+    ``anchor="mean"``, and runs
     the query rows in chunks that keep each mask under 2^30 elements, which
     bounds the peak memory.
 
@@ -95,6 +101,9 @@ def block_sparse_attention(
         compensate: Replace skipped key blocks by their centroids (``True``)
             or drop them (``False``).
         scale: Logit scale. Defaults to ``1 / sqrt(D)``.
+        anchor: Query the skipped blocks are summarized at: ``"zero"``
+            (centroids) or ``"mean"`` (the head's mean query, needs
+            ``compensate=True``).
 
     Returns:
         ``(B, H, Sq, Dv)`` attention output, in the dtype
@@ -116,6 +125,9 @@ def block_sparse_attention(
         raise ValueError(f"query and key sequences must be non-empty, got Sq={Sq}, Sk={Sk}")
     if block_size < 1:
         raise ValueError(f"block_size must be >= 1, got {block_size}")
+    _check_anchor(anchor)
+    if anchor != "zero" and not compensate:
+        raise ValueError(f"anchor={anchor!r} needs compensate=True: skipped blocks are dropped")
     Cq, Ck = -(-Sq // block_size), -(-Sk // block_size)
     if not mx.issubdtype(block_mask.dtype, mx.floating):
         # A boolean or 0/1 "keep" mask would read inverted: False == 0 keeps.
@@ -138,7 +150,7 @@ def block_sparse_attention(
     if compensate:
         ql = (mx.arange(Sq, dtype=mx.int32) // block_size).reshape(1, 1, Sq)
         kl = (mx.arange(Sk, dtype=mx.int32) // block_size).reshape(1, 1, Sk)
-        return _centroid_attention(q, k, v, ql, kl, keep, s)
+        return _centroid_attention(q, k, v, ql, kl, keep, s, anchor)
     # Whole query blocks per chunk, so each token mask stays under the budget.
     blocks = max(1, compensation._MASK_ELEMENTS // (mb * mh * block_size * Sk))
     outs = []

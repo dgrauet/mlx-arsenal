@@ -212,6 +212,45 @@ class TestBlockSparseAttention:
         b = block_sparse_attention(q, k, v, block_mask=mask, block_size=8, scale=0.25)
         assert _close(a, b, atol=0.0)
 
+    @pytest.mark.parametrize("lead", [(1, 1), (2, 3)])
+    def test_mean_anchor_matches_centroid_compensated_attention(self, lead):
+        B, H, Sq, Sk, bs = 2, 3, 70, 53, 16
+        q, k, v = _qkv(B, H, Sq, Sk, 8, seed=30)
+        q = q + 0.8
+        mask = _random_block_mask((*lead, 5, 4), seed=31)
+        out = block_sparse_attention(q, k, v, block_mask=mask, block_size=bs, anchor="mean")
+        ref = centroid_compensated_attention(
+            q,
+            k,
+            v,
+            q_labels=mx.arange(Sq) // bs,
+            k_labels=mx.arange(Sk) // bs,
+            block_mask=mask,
+            anchor="mean",
+        )
+        assert _close(out, ref)
+        plain = block_sparse_attention(q, k, v, block_mask=mask, block_size=bs)
+        assert not _close(out, plain, atol=1e-3)
+
+    def test_mean_anchor_runs_under_compile(self):
+        q, k, v = _qkv(1, 2, 32, 32, 8, seed=32)
+        mask = _random_block_mask((1, 2, 4, 4), seed=33)
+
+        def fn(q: mx.array, k: mx.array, v: mx.array, mask: mx.array) -> mx.array:
+            return block_sparse_attention(q, k, v, block_mask=mask, block_size=8, anchor="mean")
+
+        assert _close(mx.compile(fn)(q, k, v, mask), fn(q, k, v, mask))
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"anchor": "median"}, {"anchor": "mean", "compensate": False}]
+    )
+    def test_rejects_bad_anchor(self, kwargs):
+        q, k, v = _qkv(1, 1, 16, 16, 8, seed=34)
+        with pytest.raises(ValueError, match="anchor"):
+            block_sparse_attention(
+                q, k, v, block_mask=mx.zeros((1, 1, 2, 2)), block_size=8, **kwargs
+            )
+
     def test_kernel_not_available_yet(self):
         assert block_sparse_kernel_available(mx.float16, 128) is False
 

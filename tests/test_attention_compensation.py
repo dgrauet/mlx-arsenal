@@ -3,6 +3,7 @@
 import gc
 import math
 from collections.abc import Callable
+from typing import Any, cast
 
 import mlx.core as mx
 import numpy as np
@@ -58,6 +59,48 @@ def _replacement_oracle(q, k, v, q_labels, k_labels, block_mask, scale):
                 logits = scale * (k_rep @ qn[b, h, i])
                 p = np.exp(logits - logits.max())
                 out[b, h, i] = (p / p.sum()) @ v_rep
+    return out
+
+
+def _anchored_oracle(q, k, v, q_labels, k_labels, block_mask, scale):
+    """Float64 transcription of the anchored summary (SPADE, arXiv 2612.33740), one row at a time.
+
+    A skipped cluster enters the softmax once, with key ``Σ w k``, value ``Σ w v`` and bias
+    ``logsumexp(s·r·k) − s·r·k*``, where ``w = softmax(s·r·k)`` inside the cluster and ``r`` is
+    the mean query of the head.
+    """
+    qn, kn, vn = (np.array(x.astype(mx.float32), dtype=np.float64) for x in (q, k, v))
+    B, H, Sq, _ = qn.shape
+    Sk = kn.shape[2]
+    ql = np.broadcast_to(np.array(q_labels), (B, H, Sq))
+    kl = np.broadcast_to(np.array(k_labels), (B, H, Sk))
+    Cq, Ck = block_mask.shape[-2:]
+    keep = np.broadcast_to(np.array(block_mask) == 0.0, (B, H, Cq, Ck))
+    out = np.zeros((B, H, Sq, vn.shape[-1]))
+    for b in range(B):
+        for h in range(H):
+            r = qn[b, h].mean(axis=0)
+            summary = {}
+            for c in range(Ck):
+                members = np.flatnonzero(kl[b, h] == c)
+                if len(members):
+                    a = scale * kn[b, h, members] @ r
+                    w = np.exp(a - a.max())
+                    lse = a.max() + np.log(w.sum())
+                    w /= w.sum()
+                    ks = w @ kn[b, h, members]
+                    summary[c] = (ks, w @ vn[b, h, members], lse - scale * r @ ks)
+            for i in range(Sq):
+                row = keep[b, h, ql[b, h, i]]
+                tok = np.flatnonzero(row[kl[b, h]])
+                logits = [scale * kn[b, h, j] @ qn[b, h, i] for j in tok]
+                values = [vn[b, h, j] for j in tok]
+                for c, (ks, vs, bias) in summary.items():
+                    if not row[c]:
+                        logits.append(scale * ks @ qn[b, h, i] + bias)
+                        values.append(vs)
+                p = np.exp(np.array(logits) - max(logits))
+                out[b, h, i] = (p / p.sum()) @ np.array(values)
     return out
 
 
@@ -333,6 +376,128 @@ class TestCentroidCompensatedAttention:
             call(q=q[:, :, :0], q_labels=ql[:0])
         with pytest.raises(ValueError, match="non-empty"):
             call(k=k[:, :, :0], v=v[:, :, :0], k_labels=kl[:0])
+
+
+class TestMeanQueryAnchor:
+    """``anchor="mean"``: skipped clusters summarized at the head's mean query."""
+
+    B, H, Sq, Sk, D = 2, 3, 12, 10, 8
+    Cq, Ck = 3, 4
+
+    def _qkv(self, seed: int, shift: float = 0.0):
+        mx.random.seed(seed)
+        q = mx.random.normal((self.B, self.H, self.Sq, self.D)) + shift
+        k = mx.random.normal((self.B, self.H, self.Sk, self.D))
+        v = mx.random.normal((self.B, self.H, self.Sk, 5))
+        return q, k, v
+
+    @pytest.mark.parametrize("lead", [(), (1, 3), (2, 1), (2, 3)])
+    def test_matches_oracle(self, lead):
+        q, k, v = self._qkv(0, shift=0.7)
+        ql = _balanced_labels(self.Sq, self.Cq, 1)
+        kl = _balanced_labels(self.Sk, self.Ck, 2)
+        bm = _random_block_mask((*lead, self.Cq, self.Ck), 3)
+        out = centroid_compensated_attention(
+            q, k, v, q_labels=ql, k_labels=kl, block_mask=bm, scale=0.6, anchor="mean"
+        )
+        ref = _anchored_oracle(q, k, v, ql, kl, bm, 0.6)
+        np.testing.assert_allclose(np.array(out), ref, atol=1e-5)
+
+    def test_per_head_labels_match_oracle(self):
+        q, k, v = self._qkv(4, shift=0.7)
+        ql = mx.stack([_balanced_labels(self.Sq, self.Cq, 5 + i) for i in range(6)])
+        kl = mx.stack([_balanced_labels(self.Sk, self.Ck, 15 + i) for i in range(6)])
+        ql, kl = ql.reshape(self.B, self.H, -1), kl.reshape(self.B, self.H, -1)
+        bm = _random_block_mask((self.Cq, self.Ck), 6)
+        out = centroid_compensated_attention(
+            q, k, v, q_labels=ql, k_labels=kl, block_mask=bm, scale=0.6, anchor="mean"
+        )
+        ref = _anchored_oracle(q, k, v, ql, kl, bm, 0.6)
+        np.testing.assert_allclose(np.array(out), ref, atol=1e-5)
+
+    def test_identical_queries_give_dense_attention(self):
+        # At the anchor itself the summary is exact, whatever is skipped.
+        q, k, v = self._qkv(7)
+        q = mx.repeat(q[:, :, :1], self.Sq, axis=2)
+        kw: dict = {
+            "q_labels": _balanced_labels(self.Sq, self.Cq, 8),
+            "k_labels": _balanced_labels(self.Sk, self.Ck, 9),
+            "block_mask": mx.full((self.Cq, self.Ck), NEG_INF),
+        }
+        ref = _dense(q, k, v, 1.0 / math.sqrt(self.D))
+        out = centroid_compensated_attention(q, k, v, anchor="mean", **kw)
+        assert mx.allclose(out, ref, atol=1e-5).item()
+        assert not mx.allclose(centroid_compensated_attention(q, k, v, **kw), ref, atol=1e-2).item()
+
+    def test_zero_mean_query_is_the_centroid(self):
+        q, k, v = self._qkv(10)
+        q = mx.concatenate([q, -q], axis=2)
+        kw: dict = {
+            "q_labels": _balanced_labels(2 * self.Sq, self.Cq, 11),
+            "k_labels": _balanced_labels(self.Sk, self.Ck, 12),
+            "block_mask": _random_block_mask((self.Cq, self.Ck), 13),
+        }
+        out = centroid_compensated_attention(q, k, v, anchor="mean", **kw)
+        ref = centroid_compensated_attention(q, k, v, anchor="zero", **kw)
+        assert mx.allclose(out, ref, atol=1e-5).item()
+
+    def test_empty_cluster_is_ignored(self):
+        q, k, v = self._qkv(14, shift=0.7)
+        ql = _balanced_labels(self.Sq, self.Cq, 15)
+        kl = _balanced_labels(self.Sk, self.Ck, 16)  # cluster Ck never used
+        bm = _random_block_mask((self.Cq, self.Ck + 1), 17)
+        bm[:, self.Ck] = NEG_INF
+        out = centroid_compensated_attention(
+            q, k, v, q_labels=ql, k_labels=kl, block_mask=bm, scale=0.6, anchor="mean"
+        )
+        ref = _anchored_oracle(q, k, v, ql, kl, bm, 0.6)
+        np.testing.assert_allclose(np.array(out), ref, atol=1e-5)
+
+    def test_clusters_far_below_the_best_one_stay_finite(self):
+        # Anchor logits hundreds apart: exponentials shifted by a global maximum would vanish.
+        q, k, v = self._qkv(18, shift=1.0)
+        kl = mx.arange(self.Sk) // 3
+        k = k + (400.0 * kl - 600.0)[:, None]
+        ql = _balanced_labels(self.Sq, self.Cq, 19)
+        bm = mx.full((self.Cq, 4), NEG_INF)
+        out = centroid_compensated_attention(
+            q, k, v, q_labels=ql, k_labels=kl, block_mask=bm, scale=1.0, anchor="mean"
+        )
+        ref = _anchored_oracle(q, k, v, ql, kl, bm, 1.0)
+        assert not mx.any(mx.isnan(out)).item()
+        np.testing.assert_allclose(np.array(out), ref, atol=1e-3)
+
+    def test_mean_query_does_not_overflow_in_float16(self):
+        # 9000 queries at 8.0: a float16 sum passes 65504 and the mean would be inf.
+        S = 9000
+        q = mx.full((1, 1, S, 4), 8.0, dtype=mx.float16)
+        k = mx.random.normal((1, 1, 6, 4), key=mx.random.key(0)).astype(mx.float16)
+        v = mx.random.normal((1, 1, 6, 4), key=mx.random.key(1)).astype(mx.float16)
+        out = centroid_compensated_attention(
+            q,
+            k,
+            v,
+            q_labels=mx.zeros((S,), dtype=mx.int32),
+            k_labels=mx.arange(6) // 3,
+            block_mask=mx.full((1, 2), NEG_INF),
+            anchor="mean",
+        )
+        ref = _dense(*(x.astype(mx.float32) for x in (q[:, :, :1], k, v)), 0.5)
+        assert out.dtype == mx.float16
+        assert mx.allclose(out[:, :, :1].astype(mx.float32), ref, atol=2e-2).item()
+
+    def test_unknown_anchor_raises(self):
+        q, k, v = self._qkv(20)
+        with pytest.raises(ValueError, match="anchor"):
+            centroid_compensated_attention(
+                q,
+                k,
+                v,
+                q_labels=_balanced_labels(self.Sq, self.Cq, 21),
+                k_labels=_balanced_labels(self.Sk, self.Ck, 22),
+                block_mask=mx.zeros((self.Cq, self.Ck)),
+                anchor=cast(Any, "median"),
+            )
 
 
 class TestSelectProbeRows:
