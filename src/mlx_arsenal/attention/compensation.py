@@ -5,7 +5,9 @@ training-free methods recover part of the dropped signal:
 
 - **SVG-EAR** (arXiv 2603.08982): each skipped key is replaced by its
   cluster centroid, so the output stays a softmax average over the full
-  key set. See :func:`centroid_compensated_attention`.
+  key set. See :func:`centroid_compensated_attention`. SPADE (arXiv
+  2612.33740) and Spark-H3 (arXiv 2611.24256) summarize the cluster at a
+  real query instead of the zero query: ``anchor="mean"``.
 - **SparsePR** (arXiv 2608.18484): a few exact "probe" rows are computed
   densely and a ridge regression predicts the residual on the other rows.
   See :func:`probe_residual_correction` and :func:`select_probe_rows`.
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from typing import cast
+from typing import Literal, cast
 
 import mlx.core as mx
 
@@ -34,6 +36,9 @@ _STD_FLOOR = 1e-6
 #: Most mask elements one dense SDPA call materializes; longer inputs run in
 #: chunks of query rows, which bounds the dense backend's peak memory.
 _MASK_ELEMENTS = 2**30
+
+#: Query at which a skipped cluster is summarized: the zero query or the head's mean query.
+Anchor = Literal["zero", "mean"]
 
 
 def tile_labels(T: int, H: int, W: int, *, tile: tuple[int, int, int]) -> mx.array:
@@ -99,6 +104,7 @@ def centroid_compensated_attention(
     k_labels: mx.array,
     block_mask: mx.array,
     scale: float | None = None,
+    anchor: Anchor = "zero",
 ) -> mx.array:
     """Block-sparse attention with skipped blocks compensated by key centroids (SVG-EAR).
 
@@ -121,6 +127,21 @@ def centroid_compensated_attention(
     With `block_mask` all `0` this is exact dense attention; with it all
     `-inf`, attention over the cluster centroids only.
 
+    **Anchor.** The mean key, mean value and `log n_c` are what a cluster
+    looks like from the zero query: exact there, and looser as queries move
+    away. `anchor="mean"` summarizes it from the head's mean query `r`
+    instead (SPADE, arXiv 2612.33740; Spark-H3, arXiv 2611.24256; written
+    from the papers). With `w = softmax(s·r·k)` over the members of the
+    cluster and `s` the logit scale:
+
+    ```text
+    k* = Σ w·k      v* = Σ w·v      bias = logsumexp(s·r·k) − s·r·k*
+    ```
+
+    The summary is exact at `q = r`, and in between it never overestimates
+    the cluster's softmax mass. Block routing and the per-query cost do not
+    change; the additive mask then differs per batch and head.
+
     Args:
         q: `(B, H, Sq, D)` queries.
         k: `(B, H, Sk, D)` keys. Same `(B, H)` as `q` (GQA not supported).
@@ -133,6 +154,9 @@ def centroid_compensated_attention(
             broadcastable to `(B, H, Cq, Ck)`. For Sliding Tile Attention,
             see :func:`tile_labels`.
         scale: Logit scale. Defaults to `1 / sqrt(D)`.
+        anchor: Query the skipped clusters are summarized at: `"zero"`
+            (centroids) or `"mean"` (the mean of `q` over its tokens, per
+            batch and head).
 
     Returns:
         `(B, H, Sq, Dv)` attention output, in the dtype
@@ -165,6 +189,7 @@ def centroid_compensated_attention(
         raise ValueError(f"q and k head dim differ: {D} vs {k.shape[3]}")
     if Sq == 0 or Sk == 0:
         raise ValueError(f"query and key sequences must be non-empty, got Sq={Sq}, Sk={Sk}")
+    _check_anchor(anchor)
     if block_mask.ndim < 2:
         raise ValueError(f"block_mask must have rank >= 2, got shape {tuple(block_mask.shape)}")
     Cq, Ck = block_mask.shape[-2:]
@@ -182,7 +207,38 @@ def centroid_compensated_attention(
             f"block_mask shape {tuple(block_mask.shape)} does not broadcast to {(B, H, Cq, Ck)}"
         )
     s = 1.0 / math.sqrt(D) if scale is None else scale
-    return _centroid_attention(q, k, v, ql, kl, kept.reshape(*lead, Cq, Ck), s)
+    return _centroid_attention(q, k, v, ql, kl, kept.reshape(*lead, Cq, Ck), s, anchor)
+
+
+def _check_anchor(anchor: str) -> None:
+    if anchor not in ("zero", "mean"):
+        raise ValueError(f'anchor must be "zero" or "mean", got {anchor!r}')
+
+
+def _anchored_summaries(
+    q: mx.array, k: mx.array, v: mx.array, kl: mx.array, onehot_t: mx.array, scale: float
+) -> tuple[mx.array, mx.array, mx.array]:
+    """Key, value and logit bias of every cluster, summarized at the head's mean query.
+
+    `kl` holds the `(1|B, 1|H, Sk)` labels and `onehot_t` their float32
+    `(1|B, 1|H, Ck, Sk)` membership matrix. Returns float32 `(B, H, Ck, D)`,
+    `(B, H, Ck, Dv)` and `(B, H, Ck)`; an empty cluster has bias `-inf`.
+    """
+    B, H, Sk, _ = k.shape
+    Ck = onehot_t.shape[-2]
+    r = q.astype(mx.float32).mean(axis=2, keepdims=True)  # (B, H, 1, D)
+    logits = scale * (r @ k.astype(mx.float32).swapaxes(-1, -2))[..., 0, :]  # (B, H, Sk)
+    kl = mx.broadcast_to(kl, (B, H, Sk))
+    # Shift by each cluster's own maximum, so that no cluster underflows as a whole.
+    b, h = mx.arange(B)[:, None, None], mx.arange(H)[None, :, None]
+    top = mx.full((B, H, Ck), float("-inf")).at[b, h, kl].maximum(logits)
+    w = mx.expand_dims(mx.exp(logits - mx.take_along_axis(top, kl, axis=-1)), -1)  # (B, H, Sk, 1)
+    total = onehot_t @ w  # (B, H, Ck, 1): >= 1, or 0 for an empty cluster
+    norm = 1.0 / mx.maximum(total, 1.0)
+    k_star = (onehot_t @ (w * k.astype(mx.float32))) * norm
+    v_star = (onehot_t @ (w * v.astype(mx.float32))) * norm
+    bias = top + mx.log(total[..., 0]) - scale * (k_star * r).sum(axis=-1)
+    return k_star, v_star, bias
 
 
 def _centroid_attention(
@@ -193,6 +249,7 @@ def _centroid_attention(
     kl: mx.array,
     keep: mx.array,
     scale: float,
+    anchor: Anchor = "zero",
 ) -> mx.array:
     """Core of :func:`centroid_compensated_attention`, without host-side checks.
 
@@ -204,19 +261,25 @@ def _centroid_attention(
     # Smallest (batch, head) extent the mask actually varies over.
     Lb = max(keep.shape[0], ql.shape[0], kl.shape[0])
     Lh = max(keep.shape[1], ql.shape[1], kl.shape[1])
+    if anchor == "mean":  # the bias of a cluster depends on the head's mean query
+        Lb, Lh = q.shape[:2]
     keep = mx.broadcast_to(keep, (Lb, Lh, Cq, Ck))
 
     onehot = mx.equal(mx.expand_dims(kl, -1), mx.arange(Ck)).astype(mx.float32)  # (., ., Sk, Ck)
-    counts = onehot.sum(axis=-2)  # (., ., Ck)
-    inv_counts = mx.expand_dims(1.0 / mx.maximum(counts, 1.0), -1)
     onehot_t = onehot.swapaxes(-1, -2)
-    k_bar = (onehot_t @ k.astype(mx.float32)) * inv_counts  # (B, H, Ck, D)
-    v_bar = (onehot_t @ v.astype(mx.float32)) * inv_counts
+    if anchor == "mean":
+        k_bar, v_bar, bias = _anchored_summaries(q, k, v, kl, onehot_t, scale)
+    else:
+        counts = onehot.sum(axis=-2)  # (., ., Ck)
+        inv_counts = mx.expand_dims(1.0 / mx.maximum(counts, 1.0), -1)
+        k_bar = (onehot_t @ k.astype(mx.float32)) * inv_counts  # (B, H, Ck, D)
+        v_bar = (onehot_t @ v.astype(mx.float32)) * inv_counts
+        bias = mx.log(counts)  # -inf for empty clusters
 
     kl_b = mx.expand_dims(mx.broadcast_to(kl, (Lb, Lh, Sk)), -2)
     zero = mx.array(0.0, dtype=q.dtype)
     neg_inf = mx.array(float("-inf"), dtype=q.dtype)
-    log_n = mx.expand_dims(mx.log(counts), -2).astype(q.dtype)  # -inf for empty clusters
+    bias = mx.expand_dims(bias, -2).astype(q.dtype)
     k_ext = mx.concatenate([k, k_bar.astype(k.dtype)], axis=2)
     v_ext = mx.concatenate([v, v_bar.astype(v.dtype)], axis=2)
 
@@ -228,7 +291,7 @@ def _centroid_attention(
         keep_rows = mx.take_along_axis(keep, mx.expand_dims(ql_b, -1), axis=-2)  # (Lb, Lh, r, Ck)
         keep_tok = mx.take_along_axis(keep_rows, kl_b, axis=-1)  # (Lb, Lh, r, Sk)
         tok_mask = mx.where(keep_tok, zero, neg_inf)
-        cent_mask = mx.where(keep_rows, neg_inf, log_n)
+        cent_mask = mx.where(keep_rows, neg_inf, bias)
         mask = mx.concatenate([tok_mask, cent_mask], axis=-1)
         outs.append(
             mx.fast.scaled_dot_product_attention(

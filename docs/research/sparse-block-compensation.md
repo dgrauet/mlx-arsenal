@@ -105,6 +105,77 @@ Evaluating `sliding_tile_block_mask` at tile resolution gives exactly the
 cluster-level mask: expanding it through `tile_labels` reproduces the
 token-level STA mask (pinned by a test).
 
+## Mean-query anchor
+
+The centroid summary of a skipped block (mean key, mean value, `log n`) is
+exact for the zero query and gets looser as queries move away from it. SPADE
+(*arXiv 2612.33740*) and Spark-H3 (*arXiv 2611.24256*) summarize the block at
+a real query instead, the head's mean query `r`. With `s` the logit scale and
+`w = softmax(s·r·k)` over the tokens of the block:
+
+```text
+k* = Σ w·k      v* = Σ w·v      bias = logsumexp(s·r·k) − s·r·k*
+```
+
+`r = 0` gives the centroid back. The skipped block still enters the softmax
+as one key, and its estimated mass never exceeds the true one, because the
+estimate is the tangent of a convex function at `r`.
+
+`block_sparse_attention` and `centroid_compensated_attention` take it as
+`anchor="mean"`; the default stays `"zero"`. Written from the papers.
+
+### Measured on LTX-2.5 (MLX)
+
+Stage 2 of the distilled pipeline (MLX port, 4-bit pack, float16),
+576 × 1024 × 121 frames, 9,216 video tokens, 32 heads, three prompts, one
+seed. The route is the port's: `centroid_threshold_block_mask` plus the same
+position one latent frame before and after.
+
+**One attention call.** Relative error against dense attention over the whole
+layer, geometric mean over 63 calls (3 prompts, 3 steps, 7 layers), with the
+inputs of the dense trajectory and the same route for both summaries:
+
+| Route | Density | `"zero"` | `"mean"` | Change | Lower in |
+|---|---|---|---|---|---|
+| `τ = 0.5` | 0.33 | .063 | .057 | −9.6 % | 63 / 63 |
+| `τ = 1.0` | 0.22 | .085 | .078 | −8.8 % | 63 / 63 |
+| `τ = 1.5` | 0.15 | .115 | .107 | −7.1 % | 63 / 63 |
+| `τ = 2.0` | 0.10 | .156 | .148 | −5.6 % | 62 / 63 |
+| `τ = 2.5` | 0.07 | .205 | .195 | −4.6 % | 62 / 63 |
+
+An anchor of `1.5·r` is slightly worse than `r`.
+
+**The whole model, one step.** Relative error of the predicted clean latent
+when every routed layer runs sparse from the same dense state, two prompts:
+4.1 % lower at `τ = 1.0, 1.25, 1.5` over the three steps and 3.8 % lower at
+`τ = 2.0`, better in 12 of 12 cases (0.1 to 6.6 %).
+
+**The finished video.** No measurable gain. Distance to the dense render:
+
+| Prompt | PSNR `"zero"` | PSNR `"mean"` | Latent error `"zero"` | Latent error `"mean"` |
+|---|---|---|---|---|
+| portrait | 30.3 dB | 29.9 dB | .300 | .302 |
+| night market | 22.0 dB | 22.2 dB | .466 | .452 |
+| living room | 34.6 dB | 34.2 dB | .327 | .346 |
+
+The routed trajectories leave the dense one by far more than the difference
+between the two summaries, and no difference is visible between them. SPADE
+reports a clear gain on finished videos, on Wan 2.1 with 50 steps at 90 to
+95 % sparsity; these runs have 3 routed steps at about 80 %.
+
+**Cost.** On the staged Metal kernel the call takes 7–8 % longer at 4,096
+tokens and 3–4 % at 9,216 and 17,856 (random float16 inputs, 32 heads, head
+dim 128, density 0.17–0.20, Apple M2 Pro). The dense backend builds its mask
+per batch and head with this anchor.
+
+### A row floor is not worth an argument
+
+SPADE also finds that the threshold rule leaves some rows almost empty at
+high sparsity. Keeping at least 3 or 6 % of each row, compared with lowering
+`τ` to the same density, changes the error by less than 0.5 % at a density of
+0.15 and by 3 % at most at 0.09. Callers who run that sparse can union two
+masks: `mx.maximum(threshold_mask, top_k_block_mask(scores, k))`.
+
 ## Deviations from the papers
 
 - **Clusters are inputs.** Both papers cluster Q and K with k-means (SVG2

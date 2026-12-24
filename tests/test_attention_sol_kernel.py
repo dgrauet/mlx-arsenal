@@ -136,6 +136,22 @@ class TestParity:
         )
         assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[dtype]
 
+    def test_mean_anchor_matches_dense_backend(self, dtype, D):
+        # A nonzero mean query per head: the block biases then differ between heads and batches.
+        N = 20 * 64 - 5
+        q, k, v = _qkv(2, N, 3, D, dtype, seed=6)
+        q = q + mx.random.normal((2, 3, 1, D), key=mx.random.key(7)).astype(dtype)
+        mask = _random_mask(2, 3, 20, 0.3, seed=8)
+        out = sk.block_sparse_kernel(q, k, v, block_mask=mask, scale=D**-0.5, anchor="mean")
+
+        def dense(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+            return block_sparse_attention(q, k, v, block_mask=mask, scale=D**-0.5, anchor="mean")
+
+        ref = _cpu_fp32(dense, q, k, v)
+        assert _max_err(out.transpose(0, 2, 1, 3), ref) < ATOL[dtype]
+        plain = sk.block_sparse_kernel(q, k, v, block_mask=mask, scale=D**-0.5)
+        assert _max_err(out, plain) > 2 * ATOL[dtype]
+
 
 def test_broadcast_mask_matches_full_mask():
     N, nb = 6 * 64, 6
