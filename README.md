@@ -35,7 +35,7 @@ pip install git+https://github.com/dgrauet/mlx-arsenal.git
 | `mlx_arsenal.moe` | `MoEGate`, `MoELayer` | Top-k mixture-of-experts dispatch |
 | `mlx_arsenal.rasterize` | `rasterize_triangles`, `interpolate` | Tile-binned triangle rasterization with exact fixed-point coverage (Metal kernels) |
 | `mlx_arsenal.tiling` | `tiled_process`, `temporal_slice_process` | Memory-efficient large tensor processing |
-| `mlx_arsenal.streaming` | `BlockStreamer`, `BlockLoraSource`, `LoraFuser` | Low-RAM transformer block streaming from mmap'd safetensors |
+| `mlx_arsenal.streaming` | `BlockStreamer`, `BlockReleaser`, `group_block_weights`, `BlockLoraSource`, `LoraFuser` | Low-RAM transformer block streaming from mmap'd safetensors |
 | `mlx_arsenal.modulation` | `AdaLNModulation`, `ScaleShiftTable`, `modulate`, `gated_residual` | DiT AdaLN modulation primitives (1 / 2 / 6 / 9-param variants) |
 | `mlx_arsenal.ffn` | `FeedForward`, `GatedFFN`, `GeGLU`, `SwiGLU` | Transformer FFN / MLP blocks (vanilla + gated variants) |
 | `mlx_arsenal.loader` | `SDOps`, `SafetensorsStateDictLoader`, `StateDict`, `read_safetensors_metadata` | State-dict key remapping chain + safetensors loader |
@@ -95,6 +95,22 @@ For LoRA: pass a `lora_fuser` callable to `BlockStreamer` and one or
 more `BlockLoraSource` instances to `bind(..., lora_sources=...)`.
 Quantization-aware fusion strategies stay in the caller — arsenal
 only handles the discovery + indexing.
+
+If the model keeps its full list of blocks, `BlockReleaser` leaves it as
+it is and gives each block fresh lazy weights once it has run:
+
+```python
+from mlx_arsenal.streaming import BlockReleaser, group_block_weights
+
+releaser = BlockReleaser(
+    model.blocks,  # loaded lazily: no mx.eval on their parameters
+    read=lambda: group_block_weights(mx.load(weights_path), "dit.blocks."),
+)
+for i, block in enumerate(model.blocks):
+    x = block(x)
+    mx.eval(x)  # first, or the pending graph keeps the weights alive
+    releaser.release(i)
+```
 
 ## Requirements
 

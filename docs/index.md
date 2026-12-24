@@ -32,7 +32,7 @@ place so each port doesn't ship a sixth copy.
 | [`moe`](api/moe.md) | `MoEGate`, `MoELayer` | Top-k mixture-of-experts dispatch |
 | [`rasterize`](api/rasterize.md) | `rasterize_triangles`, `interpolate` | Tile-binned triangle rasterization, exact fixed-point coverage |
 | [`tiling`](api/tiling.md) | `tiled_process`, `temporal_slice_process` | Memory-efficient large tensor processing |
-| [`streaming`](api/streaming.md) | `BlockStreamer`, `BlockLoraSource`, `LoraFuser` | Low-RAM transformer block streaming |
+| [`streaming`](api/streaming.md) | `BlockStreamer`, `BlockReleaser`, `group_block_weights`, `BlockLoraSource`, `LoraFuser` | Low-RAM transformer block streaming |
 | [`modulation`](api/modulation.md) | `AdaLNModulation`, `ScaleShiftTable`, `modulate`, `gated_residual` | DiT AdaLN modulation primitives |
 | [`ffn`](api/ffn.md) | `FeedForward`, `GatedFFN`, `GeGLU`, `SwiGLU` | Transformer FFN / MLP blocks |
 | [`loader`](api/loader.md) | `SDOps`, `SafetensorsStateDictLoader`, `StateDict`, `read_safetensors_metadata` | State-dict key remapping + safetensors loader |
