@@ -35,7 +35,7 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
 
 - **Tensor layout:** channels-last (NHWC / NDHWC) by default — MLX-native. Conversion helpers live in `mlx_arsenal.layout`.
 - **Dim names in code:** uppercase single-letters (`B`, `C`, `H`, `W`, `T`, `D`, `L`) are idiomatic — `ruff` rule `N806` is disabled for this reason.
-- **Reductions in float32:** cast caller-dtype tensors to `float32` before `sum` / `mean` / `logsumexp`. On MLX 0.33, bf16 axis reductions saturate past ~2^19 elements per row (a mean of 3.0 comes out as 0.5), fp16 ones overflow past 65504, and even whole-tensor bf16 results are rounded to 8 mantissa bits.
+- **Reductions in float32:** cast caller-dtype tensors to `float32` before `sum` / `mean` / `logsumexp`. On MLX 0.33, bf16 axis reductions saturate past ~2^19 elements per row (a mean of 3.0 comes out as 0.5), fp16 ones overflow past 65504, and even whole-tensor bf16 results are rounded to 8 mantissa bits. MLX leaves this cast to the caller (ml-explore/mlx#4939, declined), so the rule is permanent.
 - **Type hints:** required (`PYTHON_QU003` strict mode via `ty`). Use `T | None` not `Optional[T]`. Prefer `from collections.abc` for `Callable`, `Sequence`, etc.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) — enforced by `commitlint` (config-conventional / Angular) in CI. Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`. Release commits are emitted by release-please as `chore(main): release X.Y.Z` (special-cased in `commitlint.config.cjs`) — never write them by hand.
 - **Versioning:** SemVer 2.0.0. Releases are cut via `release-please`.
@@ -79,7 +79,8 @@ When porting PyTorch models to MLX, prefer functions from `mlx_arsenal.*` over h
 - Memory tests need `gc.collect()` and must drop lazy outputs (their graph keeps inputs alive).
 - `mx.fast.scaled_dot_product_attention` gives NaN or a finite nonzero value for a fully
   masked row on some paths (MLX 0.33.0, head dim 64 / 80 / 128 with more than 8 query rows):
-  zero those rows explicitly.
+  zero those rows explicitly. A fix was declined upstream (ml-explore/mlx#5216), so the
+  zeroing stays.
 
 ## Governance
 
@@ -94,9 +95,11 @@ Repo follows [Intendant](https://github.com/dgrauet/intendant) governance (`.int
 GitHub's macOS runners are scarce (jobs can queue for hours), so the macOS jobs in
 `.github/workflows/ci.yml` are a final check, not the development loop: run the full
 local gate before pushing and push a pull request once it is ready, not every commit.
-They run on pull requests that change code (newest Python only), and with the full matrix
-on release PRs, weekly and on demand (`gh workflow run CI`); they are skipped on draft
-PRs, docs-only changes and pushes to `main`. Branch protection requires the `tests passed`
+They run on pull requests that change code or `docs/research/` (newest Python only), and
+with the full matrix on release PRs, weekly and on demand (`gh workflow run CI`); they are
+skipped on draft PRs, changes to other docs and pushes to `main`. `docs/research/` counts
+because tests execute the recipes written in these notes: a test that reads another doc
+needs its path in `TESTED_DOCS` (`ci.yml`). Branch protection requires the `tests passed`
 gate, not the per-version checks. Policy: `.github/scripts/ci-plan.sh`.
 
 The repository owner can replace the macOS jobs of a pull request by a local run: when the
