@@ -212,3 +212,39 @@ cites for cross-chip differences, is still open and wider than first
 reported: a comment of 2026-12-02 reproduces it without MLX on macOS
 26.6.2 (M3 Ultra and M4 Pro) and on macOS 27.2.1 (M3 Ultra), under safe
 math only.
+
+## Update (2026-12-25)
+
+No gate changes status.
+
+**Gate 1, a second implementation, but not on Metal.**
+[comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) ships Sol-Attn
+under Apache-2.0, with a LICENSE file at the root. Its PyTorch version,
+`comfy_kitchen/backends/eager/sol_attn.py`, is a readable reference of the
+routing. Read at commit `17b0307`, its threshold rule, its `1e-6` floor under
+the square root and its ±1 block band match `centroid_threshold_block_mask`
+(it centres the keys first, which removes the row mean from both sides of the
+comparison). This is a reading: the outputs of the two were not compared. Its
+other options (top-k routing, always-exact "sink" blocks, padded blocks) have
+no counterpart in our router. The fused kernels are CUDA and HIP, not Metal,
+so they say nothing about gate 1, which stays open.
+
+**Gate 4.** The routing now has a reference with a LICENSE file. The question
+left open on 2026-12-10 therefore only matters for the `sol-engine` MPS code,
+which is still not used.
+
+**Two upstream answers.** MLX maintainers closed both pull requests without
+merging them, so what we do in their place is not a stopgap for the next
+release:
+
+- *Fully masked rows* (ml-explore/mlx#5216, closed 2026-12-22). The fix made
+  the Metal prefill kernels return zero for a query row with no allowed key.
+  It was declined because it uses more registers, for a problem not
+  considered worth the speed. `block_sparse_attention(compensate=False)`
+  keeps zeroing those rows itself, and callers of
+  `mx.fast.scaled_dot_product_attention` have to do the same.
+- *Skipping fully masked tiles* (ml-explore/mlx#4983, closed 2026-11-28). It
+  was declined as a large change for a corner case, with a request to hear
+  about real-world gains. Until that changes, MLX's full attention computes
+  every tile whatever the mask, so saving time still takes a block-sparse
+  kernel.

@@ -47,6 +47,42 @@ Two observations frame the measurement below:
 The caller keeps `x_a` and `m_a` from the last computed step and decides
 when to skip; there is no controller. With CFG, pass the guided velocity.
 
+## The same correction in RACE and DuoCache
+
+Two later papers correct a skipped interval with the node weight:
+
+- *RACE* (arXiv 2612.21869, Eq. 12), "refresh-anchored integral correction":
+  `x_b + Σ_j Δ_j β_j · (m_b − f_b)`, with `β_j = (sigma_j − sigma_a) / h`,
+  `h = sigma_b − sigma_a`, and `f_b` the output the cache would have used at
+  `b`.
+- *DuoCache* (arXiv 2612.19733, Eq. 7), the Euler case of DuoFix:
+  `x_b + (h² − Σ_j Δ_j²) / (2h) · (m_b − m_a)`.
+
+Both are this call, where `sigmas` holds every node from `sigma_a` to
+`sigma_b`:
+
+```python
+x_b = hindsight_correct(
+    x_a, x_b, m_a, m_b, sigmas[0], sigmas[-1],
+    weight=hindsight_node_weight(sigmas), guard=None,
+)
+```
+
+Checked on random tensors and uneven steps, MLX 0.33.0: the largest absolute
+difference is 2.4e-7, for plain reuse (both papers) and for a forecast linear
+in sigma (RACE). Two conditions:
+
+- `guard=None`, because neither formula has a guard.
+- The skipped steps used `m_a`, or a forecast linear in sigma that starts at
+  `m_a`. RACE's own forecast follows the state instead of sigma. There the
+  two differ beyond rounding, and RACE's formula has to be applied to `x_b`
+  as written.
+
+The default stays `weight=0.5`. On a toy ODE neither weight won everywhere:
+the better one changed with the skip length and with the reference (Euler at
+every step, or the exact solution). The two have not been compared on a real
+model.
+
 ## Measurement on ERNIE-Image
 
 ERNIE-Image SFT (q8), 512², shift 4, CFG 5, seed 7, two prompts, M2 Pro,

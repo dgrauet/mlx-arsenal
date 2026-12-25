@@ -519,7 +519,9 @@ paper's models (LLaDA-8B, Dream-7B) are not in the local cache.
   cache is exact only for block-causal-trained models, and approximate on
   bidirectional ones. That is a model-family property, and cache objects
   would chase each model's plumbing. `block_causal_mask` is the part that
-  generalizes.
+  generalizes. Correcting the positions of cached keys after an insertion or
+  a deletion (TideCache) generalizes too: see
+  [moving cached keys to new positions](../api/rope.md#moving-cached-keys-to-new-positions).
 - **Attention-guided rankings and caches** (ADAS, Flash-dLLM): they need
   attention probabilities, which `mx.fast.scaled_dot_product_attention`
   does not return.
@@ -540,4 +542,5 @@ paper's models (LLaDA-8B, Dream-7B) are not in the local cache.
 - Fast at the Frontier: <https://arxiv.org/abs/2611.20693>, code <https://github.com/rmakarovv/fast-at-the-frontier> (MIT)
 - SGLang PrefixBudget: <https://github.com/sgl-project/sglang/pull/55181>
 - CoDR: <https://arxiv.org/abs/2610.08833>, code <https://github.com/YueWu0301/CoDR> (Apache-2.0)
+- TideCache: <https://arxiv.org/abs/2612.26137>
 - mlx-vlm diffusion engine: <https://github.com/Blaizzy/mlx-vlm>
